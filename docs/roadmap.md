@@ -108,6 +108,11 @@ on x86_64 and aarch64, with no system libc involved.
 
 ## M5 — Developer tools
 
+**Entry condition: #12.** Measure the toolchain's installed and download size, and
+reduce it if necessary, before any of these tools are added. Each tool would be
+another static binary with its own copy of LLVM ([architecture.md](architecture.md),
+"Static build (measured, #2)").
+
 * Debugging: `lldb`, `lldb-server`, `lldb-dap`. Decide whether LLDB ships with
   Python.
 * Formatting and linting: `clang-format`, `clang-tidy`,
