@@ -11,9 +11,9 @@ own repo.
 ### The contract with yam (strict)
 
 yam's `docs/toolchains.md` defines what this repo must produce:
-* the version format `<llvm-version>-<build>`
+* the toolchain name format `<family>-<version>-<build>` (`llvm-22.1.8-1`)
 * immutable tags
-* the registry layout: only `toolchains:<version>`; nothing per target triplet
+* the registry layout: only `toolchains:<toolchain>`; nothing per target triplet
 * what a toolchain contains, including what yam needs to build target triplets
   itself (runtime sources, recipes, libc headers, glibc's symbol table)
 * the default glibc policy

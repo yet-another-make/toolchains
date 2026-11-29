@@ -25,9 +25,9 @@ What yam needs from this repo:
   * the SDK limits
   * the `llvm-ar` requirement
 
-## M1 — First toolchain: Linux x86_64, `22.1.8-1`
+## M1 — First toolchain: Linux x86_64, `llvm-22.1.8-1`
 
-Exit: `ghcr.io/yet-another-make/toolchains:22.1.8-1` is published for Linux x86_64,
+Exit: `ghcr.io/yet-another-make/toolchains:llvm-22.1.8-1` is published for Linux x86_64,
 its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
 
 1. **#1 Build script: single-stage toolchain.**
@@ -61,11 +61,11 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    toolchain, and the host's runtimes passed with flags, yam's own tests pass in CI,
    including its benchmark smoke project and the tinyxml2 porting test.
 7. **#7 Publish to GHCR.**
-   * On a `v<version>` tag, push the toolchain with `oras` as the Linux x86_64
-     manifest of `toolchains:<version>`.
+   * On an `llvm-<version>-<build>` tag, push the toolchain with `oras` as the Linux x86_64
+     manifest of `toolchains:<toolchain>`.
    * Fail if the tag already exists.
    * Attach a build-provenance attestation ([ci.md](ci.md)).
-   * Pushing the first tag `v22.1.8-1` needs the maintainer's approval.
+   * Pushing the first tag `llvm-22.1.8-1` needs the maintainer's approval.
 
 ## M2 — Linux target triplets
 

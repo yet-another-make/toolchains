@@ -9,7 +9,7 @@ LLVM itself. It runs the tools from a toolchain this repo published, pinned to a
 exact version.
 
 > **Status:** nothing is published yet. The first milestone is a Linux x86_64
-> toolchain, `ghcr.io/yet-another-make/toolchains:22.1.8-1`; see
+> toolchain, `ghcr.io/yet-another-make/toolchains:llvm-22.1.8-1`; see
 > [docs/roadmap.md](docs/roadmap.md).
 
 ## What a toolchain contains
@@ -19,23 +19,27 @@ exact version.
 | **Host tools** | `clang`, `clang++`, `lld`, `clang-scan-deps`, `llvm-ar`, `clangd`; later `yam-iface`, LLDB, `clang-format`, `clang-tidy` and more ([architecture.md](docs/architecture.md)) |
 | **What's needed to build target triplets** | libc++, libc++abi, libunwind and compiler-rt source with build recipes; glibc headers and symbol table; kernel headers; musl and mingw-w64 sources ([targets.md](docs/targets.md)) |
 
-It's published as `ghcr.io/yet-another-make/toolchains:<version>`: one OCI image
+It's published as `ghcr.io/yet-another-make/toolchains:<toolchain>`: one OCI image
 index per version, one manifest per host platform.
 
 **Nothing is published per target triplet.** `yam target install <triplet>` builds
 one locally from the toolchain, offline. A toolchain never contains compiled
 libc++, `std.pcm` or `std.compat.pcm`.
 
-## Versions
+## Names and versions
 
-A version is `<llvm-version>-<build>`, for example `22.1.8-1`:
+A toolchain is named `<family>-<version>-<build>`, for example `llvm-22.1.8-1`:
 
-* `<llvm-version>` is the upstream LLVM release.
+* `<family>` is the compiler family. Only `llvm` exists; the prefix leaves room for
+  another family later.
+* `<version>` is the upstream release (LLVM 22.1.8).
 * `<build>` starts at 1 and goes up for each new build of the same release.
 
-The same string is the git tag (`v22.1.8-1`), the OCI tag and the install
-directory (`~/.yam/toolchain/22.1.8-1/`). Versions compare numerically by (major,
-minor, patch, build). They aren't SemVer, and a published tag is never moved.
+The same full name is the git tag, the OCI tag (`toolchains:llvm-22.1.8-1`), the
+install directory (`~/.yam/toolchain/llvm-22.1.8-1/`), the argument to `yam
+toolchain install`, and the `toolchain` pin in `Yam.toml`. Toolchains of one family
+compare numerically by (major, minor, patch, build). They aren't SemVer, and a
+published tag is never moved.
 
 ## Using a toolchain with yam
 
