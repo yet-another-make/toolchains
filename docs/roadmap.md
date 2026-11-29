@@ -25,13 +25,13 @@ What yam needs from this repo:
   * the SDK limits
   * the `llvm-ar` requirement
 
-## M1 — First toolchain: Linux x86_64, `llvm-22.1.8-1`
+## M1 — First toolchain: Linux x86_64, `llvm-23.1.6-1`
 
-Exit: `ghcr.io/yet-another-make/toolchains:llvm-22.1.8-1` is published for Linux x86_64,
+Exit: `ghcr.io/yet-another-make/toolchains:llvm-23.1.6-1` is published for Linux x86_64,
 its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
 
 1. **#1 Build script: single-stage toolchain.**
-   * Pinned `llvm-project` source (`llvmorg-22.1.8`, checksum verified).
+   * Pinned `llvm-project` source (`llvmorg-23.1.6`, checksum verified).
    * Components: Clang, LLD, `clang-scan-deps`, `llvm-ar`/`llvm-ranlib`, `clangd`
      and the license notices ([architecture.md](architecture.md)).
    * Install only the distribution components, and write `yam-toolchain.json`.
@@ -65,7 +65,7 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
      manifest of `toolchains:<toolchain>`.
    * Fail if the tag already exists.
    * Attach a build-provenance attestation ([ci.md](ci.md)).
-   * Pushing the first tag `llvm-22.1.8-1` needs the maintainer's approval.
+   * Pushing the first tag `llvm-23.1.6-1` needs the maintainer's approval.
 
 ## M2 — Linux target triplets
 

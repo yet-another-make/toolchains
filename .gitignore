@@ -1,0 +1,3 @@
+# Downloads, source trees, build trees and installs from scripts/build_toolchain.py.
+/work/
+__pycache__/

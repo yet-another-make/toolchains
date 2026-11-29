@@ -28,7 +28,7 @@ If a single-stage build doesn't fit, the fallbacks are, in order:
 
 ## Pipeline (Proposed)
 
-1. **Build the toolchain**, on a tag `<toolchain>` (`llvm-22.1.8-1`) or a manual run: one job per host
+1. **Build the toolchain**, on a tag `<toolchain>` (`llvm-23.1.6-1`) or a manual run: one job per host
    checks out `llvm-project` at the pinned release tag, configures and builds as in
    [architecture.md](architecture.md), and installs the distribution components.
 2. **Export and prove the recipes**: for each supported target triplet, configure
