@@ -214,6 +214,10 @@ building LLVM, GCC 13 building glibc 2.44, and 5 compile jobs:
 | Static | every tool is `statically linked, for GNU/Linux 3.2.0`; `finish` checks that none asks for a dynamic loader |
 | Check | in an unprivileged chroot holding only the toolchain (no libc, no loader, no `/dev`, empty environment): `clang` compiles, `llvm-ar`/`llvm-ranlib` archive, `ld.lld` links a freestanding program that runs, `clang-scan-deps -format=p1689` scans a module, and `clangd` answers `initialize`. With no `HOME`, `clang` still works; a `~user` path fails with an ordinary error. On the host, a hello-world built with `clang++ -fuse-ld=lld` runs |
 
+Of the 333 MB, 311 MB is the five tools, each with its own copy of LLVM linked in.
+#12 measures the download size and reduces the total if necessary before M5 adds
+more tools.
+
 This build was faster than the first one, but the two can't be compared: the first
 used GCC and was interrupted, and neither ran on an idle machine for timing. #4
 measures the build in CI.
