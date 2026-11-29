@@ -1,0 +1,17 @@
+# The toolchain this repo builds next: its name is `<family>-<version>-<build>`
+# (llvm-23.1.6-1). A published name is never reused: a new build of the same
+# release bumps `build`.
+
+[toolchain]
+family = "llvm"
+build = 1
+
+# The upstream release, pinned by tag, commit and source checksum. The checksum was
+# computed from the release's own download; scripts/build_toolchain.py refuses a
+# tarball that doesn't match it.
+[llvm]
+version = "23.1.6"
+tag = "llvmorg-23.1.6"
+commit = "5b10d2d74929eae78912771222c9855af97496f4"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"

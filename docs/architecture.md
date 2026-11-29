@@ -100,27 +100,100 @@ come later as an opt-in, once single-stage builds run in CI and both can be
 measured. The yam docs estimate the gain at 10–20% of compile time and the cost at
 two to three times the build. Neither figure has been measured here.
 
-### CMake configuration (Proposed)
+### Building it: `scripts/build_toolchain.py` (Decided, #1)
 
-From an `llvm-project` checkout pinned to the release tag (`llvmorg-22.1.8`):
+`toolchain.toml` pins what to build: the family, the `<build>` number, and the LLVM
+release by tag, commit and source checksum. The script runs five steps, each
+available on its own with `--steps`:
+
+| Step | What it does |
+|---|---|
+| `fetch` | downloads the release's source tarball and refuses it unless its SHA-256 matches `toolchain.toml` |
+| `extract` | unpacks it under `work/src/` |
+| `configure` | runs CMake with the flags below |
+| `build` | `ninja install-distribution-stripped`: builds and installs only the distribution components, without symbols |
+| `finish` | copies the license notices to `licenses/` and writes `yam-toolchain.json` |
 
 ```bash
-cmake -G Ninja -S llvm-project/llvm -B build \
+python3 scripts/build_toolchain.py --cc gcc --cxx g++ --linker lld
+```
+
+It needs Python 3.11 or newer (standard library only), CMake, Ninja and a C/C++
+compiler, and runs the same way locally and in CI. Everything it writes goes under
+`work/`, and the toolchain installs to `work/install/<toolchain>/` unless `--prefix`
+says otherwise. `--cc`, `--cxx` and `--linker` pick the compiler that builds LLVM.
+Which compiler and build environment the published Linux toolchain uses is #2.
+
+### CMake configuration (Decided, #1)
+
+```bash
+cmake -G Ninja -S llvm-project-23.1.6.src/llvm -B build \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+  -DCMAKE_INSTALL_PREFIX=<prefix> \
   -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
   -DLLVM_TARGETS_TO_BUILD="X86;AArch64;RISCV" \
+  -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;lld;clang-scan-deps;llvm-ar;llvm-ranlib;clangd" \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
   -DLLVM_INCLUDE_TESTS=OFF \
   -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF \
-  -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;lld;clang-scan-deps;llvm-ar;llvm-ranlib;clangd"
+  -DLLVM_INCLUDE_DOCS=OFF \
+  -DLLVM_ENABLE_ZLIB=OFF \
+  -DLLVM_ENABLE_ZSTD=OFF \
+  -DLLVM_ENABLE_LIBXML2=OFF \
+  -DLLVM_ENABLE_LIBEDIT=OFF \
+  -DLLVM_ENABLE_LIBPFM=OFF \
+  -DLLVM_ENABLE_Z3_SOLVER=OFF \
+  -DLLVM_FORCE_VC_REPOSITORY=https://github.com/llvm/llvm-project.git \
+  -DLLVM_FORCE_VC_REVISION=<the pinned commit> \
+  -DLLVM_PARALLEL_COMPILE_JOBS=<about one per 2 GiB of memory, at most one per CPU> \
+  -DLLVM_PARALLEL_LINK_JOBS=<about one per 4 GiB of memory>
 ```
 
-`LLVM_TARGETS_TO_BUILD` covers every Tier 1 and Tier 2 architecture
-([platforms.md](platforms.md)), so one host toolchain can cross-compile to all of
-them. `ninja install-distribution` installs only the listed components. The final
-flag set is settled by the first-milestone build issue and recorded here.
+* `LLVM_TARGETS_TO_BUILD` covers every Tier 1 and Tier 2 architecture
+  ([platforms.md](platforms.md)), so one host toolchain can cross-compile to all of
+  them.
+* **No optional system libraries** (zlib, zstd, libxml2, libedit, libpfm, Z3), so
+  the tools need nothing at run time beyond the C and C++ runtime. The costs: no
+  compressed debug sections, and `llvm-mt` isn't built, because it needs libxml2.
+  `llvm-mt` is an M4 tool for Windows; how to build it is decided then.
+* **No `LLVM_ENABLE_RUNTIMES`.** The runtimes come from recipes (#3), never from
+  this build.
+* **Clang's defaults stay upstream's** (no `CLANG_DEFAULT_CXX_STDLIB`,
+  `CLANG_DEFAULT_LINKER` and so on). yam passes the standard library, linker and
+  runtimes explicitly for each target triplet.
+* **`clang --version` names the upstream commit**, from `toolchain.toml`. Without
+  `LLVM_FORCE_VC_*`, LLVM's build asks git and stamps the commit of whatever
+  repository the sources sit in: the first build reported this repo's.
+* **Compiles and links are capped by memory**, not only by CPUs. With GCC 13, some
+  LLVM sources need over 2 GiB each to compile: on a 12-CPU, 11 GiB machine, 12
+  parallel compiles ran out of memory after 2 h (`RISCVInstructionSelector.cpp`).
+  `--compile-jobs` and `--link-jobs` override the caps.
+* **Each tool links LLVM statically.** Building with one shared `libLLVM` instead
+  (`LLVM_LINK_LLVM_DYLIB`) would make the toolchain smaller. That's a later size
+  optimization; the static tools are 376 MB together (below).
+
+`install-distribution-stripped` installs only the listed components:
+`clang` brings its `clang++`, `clang-cpp` and `clang-cl` names, `lld` its `ld.lld`,
+`ld64.lld`, `lld-link` and `wasm-ld` names, and `llvm-ranlib` is a name for
+`llvm-ar` (checked in the first build, below).
+
+### First build (measured, #1)
+
+`llvm-23.1.6-1`, built on 2026-11-28 with
+`/usr/bin/time -v python3 scripts/build_toolchain.py --cc /usr/bin/gcc --cxx /usr/bin/g++ --linker lld`
+on WSL2 Ubuntu 24.04 (glibc 2.39), 12 CPUs, 11 GiB of memory, GCC 13, lld 23.1.6,
+CMake 4.5.0, Ninja 1.13.2:
+
+| | |
+|---|---|
+| Installed size | 376 MB: `clang-23` 153 MB, `lld` 93 MB, `clangd` 67 MB, `clang-scan-deps` 45 MB, `llvm-ar` 19 MB, plus resource headers and licenses |
+| Build tree | 1.5 GB part way through the build; the final size wasn't measured |
+| Build time | not measured cleanly. The first run used 12 compile jobs and ran out of memory after 2 h 02 min, at step 3,596 of 4,417; it was resumed with 5 compile jobs and took another 15 min 55 s. CPU time: 72,400 s user, 12,600 s system in all |
+| Peak memory of one process | 5.4 GB, during the resumed run |
+| Check | `clang++ --version` names `llvmorg-23.1.6`'s commit; a hello-world built with `clang++ -fuse-ld=lld` runs (with the host's libstdc++, until the runtimes recipes exist, #3) |
+
+A clean, uninterrupted build's time is measured in CI by #4.
 
 ### Recipes from LLVM's runtimes build (Proposed)
 
@@ -147,7 +220,7 @@ so `clang++` finds its resource headers with no extra flags:
 │   ├── clang-scan-deps
 │   ├── llvm-ar, llvm-ranlib -> llvm-ar
 │   └── clangd
-├── lib/clang/22/include/               # Clang resource headers
+├── lib/clang/23/include/               # Clang resource headers
 ├── src/
 │   ├── runtimes/                       # libc++, libc++abi, libunwind, compiler-rt source
 │   └── recipes/<triplet>.json          # how yam builds them for each target triplet

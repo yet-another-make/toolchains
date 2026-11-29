@@ -9,7 +9,7 @@ LLVM itself. It runs the tools from a toolchain this repo published, pinned to a
 exact version.
 
 > **Status:** nothing is published yet. The first milestone is a Linux x86_64
-> toolchain, `ghcr.io/yet-another-make/toolchains:llvm-22.1.8-1`; see
+> toolchain, `ghcr.io/yet-another-make/toolchains:llvm-23.1.6-1`; see
 > [docs/roadmap.md](docs/roadmap.md).
 
 ## What a toolchain contains
@@ -28,15 +28,15 @@ libc++, `std.pcm` or `std.compat.pcm`.
 
 ## Names and versions
 
-A toolchain is named `<family>-<version>-<build>`, for example `llvm-22.1.8-1`:
+A toolchain is named `<family>-<version>-<build>`, for example `llvm-23.1.6-1`:
 
 * `<family>` is the compiler family. Only `llvm` exists; the prefix leaves room for
   another family later.
-* `<version>` is the upstream release (LLVM 22.1.8).
+* `<version>` is the upstream release (LLVM 23.1.6).
 * `<build>` starts at 1 and goes up for each new build of the same release.
 
-The same full name is the git tag, the OCI tag (`toolchains:llvm-22.1.8-1`), the
-install directory (`~/.yam/toolchain/llvm-22.1.8-1/`), the argument to `yam
+The same full name is the git tag, the OCI tag (`toolchains:llvm-23.1.6-1`), the
+install directory (`~/.yam/toolchain/llvm-23.1.6-1/`), the argument to `yam
 toolchain install`, and the `toolchain` pin in `Yam.toml`. Toolchains of one family
 compare numerically by (major, minor, patch, build). They aren't SemVer, and a
 published tag is never moved.
