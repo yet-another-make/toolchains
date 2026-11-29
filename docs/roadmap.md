@@ -36,9 +36,10 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
      and the license notices ([architecture.md](architecture.md)).
    * Install only the distribution components, and write `yam-toolchain.json`.
    * Runs the same way locally and in CI.
-2. **#2 Choose the Linux host baseline:** the oldest glibc the tools themselves run on
-   (an older-glibc build container, or static tools), recorded in
-   [platforms.md](platforms.md).
+2. **#2 Choose the Linux host baseline:** decided, the tools are static with a recent
+   glibc (2.44) inside, so they run on any Linux with kernel 3.2 or newer
+   ([platforms.md](platforms.md), [architecture.md](architecture.md) "Host
+   portability"). glibc's source ships in the toolchain.
 3. **#3 Recipe format and the host's recipe.**
    * Define the recipe format ([targets.md](targets.md)).
    * Export the `x86_64-linux-gnu` recipe for libc++, libc++abi, libunwind and

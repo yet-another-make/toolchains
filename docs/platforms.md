@@ -17,7 +17,7 @@ validate it.
 
 | Host | Toolchain | Oldest system the tools run on | Notes |
 |---|---|---|---|
-| Linux x86_64 | M1 | to decide ([architecture.md](architecture.md), "Host portability") | |
+| Linux x86_64 | M1 | any Linux with kernel 3.2 or newer: the tools are static, with glibc 2.44 inside ([architecture.md](architecture.md), "Host portability") | checked here in a chroot with no libc; not yet run on RHEL 7 (kernel 3.10) or Alpine themselves |
 | Linux aarch64 | M4 | | |
 | macOS aarch64 | M4 | | |
 | macOS x86_64 | M4 | | hosted Intel runners may be scarce; check before M4 |

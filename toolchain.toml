@@ -15,3 +15,13 @@ tag = "llvmorg-23.1.6"
 commit = "5b10d2d74929eae78912771222c9855af97496f4"
 url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
 sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+
+# The glibc linked statically into the toolchain's own tools, so they run on any
+# x86_64 Linux with kernel 3.2 or newer, whatever its C library (docs/platforms.md,
+# "Hosts"). It ships as source in src/glibc/, as LGPL 2.1 requires. The tarball's
+# signature was checked against the GNU keyring; the checksum is what the script
+# verifies.
+[glibc]
+version = "2.44"
+url = "https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz"
+sha256 = "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667"
