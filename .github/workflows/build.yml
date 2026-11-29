@@ -1,0 +1,119 @@
+# Builds the toolchain on a hosted runner, proves the host triplet's recipe, and
+# uploads the tarball (toolchains#4). Publishing on a tag is #7.
+name: Build toolchain
+
+# By hand, and on pull requests that change what the toolchain is built from.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - toolchain.toml
+      - scripts/**
+      - .github/workflows/build.yml
+
+permissions:
+  contents: read
+
+# Every build-host dependency is pinned here (AGENTS.md, "Reproducible inputs").
+env:
+  # LLVM's own release binaries build the toolchain: Clang, LLD, llvm-ar and
+  # llvm-objcopy. The checksum is GitHub's digest of the release asset.
+  HOST_LLVM_URL: https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/LLVM-23.1.6-Linux-X64.tar.zst
+  HOST_LLVM_SHA256: 59e14234f145927f982b50627e8bafaf2fca50151b7d973d6a0b40796ddcfe9a
+  PYTHON_VERSION: "3.12"
+  CMAKE_VERSION: 4.4.5
+  NINJA_VERSION: 1.13.2
+  # Ubuntu 24.04 packages: GCC builds glibc; Bison and GNU awk are glibc's build
+  # tools; zstd packs the tarball; time measures the build.
+  APT_PACKAGES: >-
+    gcc-13=13.3.0-6ubuntu2~24.04.1
+    g++-13=13.3.0-6ubuntu2~24.04.1
+    bison=2:3.8.2+dfsg-1ubuntu0.24.04.1
+    gawk=1:5.2.1-2ubuntu0.1
+    zstd=1.5.5+dfsg2-2build1.1
+    time=1.9-0.2build1
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Machine
+        run: |
+          nproc
+          free -g
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+          python3 -m pip install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+
+      - name: Install the host LLVM
+        run: |
+          bin=$(python3 scripts/host_llvm.py --url "$HOST_LLVM_URL" --sha256 "$HOST_LLVM_SHA256" \
+            --dest "$RUNNER_TEMP/host-llvm/llvm" | tail -1)
+          echo "$bin" >> "$GITHUB_PATH"
+          rm -f "$RUNNER_TEMP"/host-llvm/*.tar.zst
+
+      - name: Versions
+        run: |
+          python3 --version
+          cmake --version | head -1
+          ninja --version
+          clang --version | head -1
+          ld.lld --version
+          gcc-13 --version | head -1
+          bison --version | head -1
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests
+
+      - name: Build
+        run: |
+          # Record the workspace disk's use every 15 s, for the peak.
+          (while true; do df -B1M --output=used "$GITHUB_WORKSPACE" | tail -1; sleep 15; done) \
+            > "$RUNNER_TEMP/disk.log" &
+          sampler=$!
+          base=$(df -B1M --output=used "$GITHUB_WORKSPACE" | tail -1)
+          /usr/bin/time -v -o "$RUNNER_TEMP/time.txt" python3 scripts/build_toolchain.py \
+            --cc clang --cxx clang++ --gcc gcc-13 --linker lld --objcopy llvm-objcopy
+          kill "$sampler"
+          peak=$(sort -n "$RUNNER_TEMP/disk.log" | tail -1)
+          echo "peak_disk_mb=$((peak - base))" >> "$RUNNER_TEMP/measure.txt"
+          cat "$RUNNER_TEMP/time.txt"
+
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## Build"
+            echo '```'
+            grep -E "Elapsed|Maximum resident|User time|System time|Exit status" "$RUNNER_TEMP/time.txt" || true
+            cat "$RUNNER_TEMP/measure.txt" 2>/dev/null || true
+            echo '```'
+            echo "## Runtimes"
+            echo '```json'
+            cat work/runtimes/x86_64-linux-gnu/summary.json 2>/dev/null || true
+            echo '```'
+            echo "## Package"
+            echo '```json'
+            cat work/dist/*.json 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: llvm-x86_64-linux
+          path: |
+            work/dist/
+            work/runtimes/x86_64-linux-gnu/summary.json
+          if-no-files-found: error
+          compression-level: 0
