@@ -102,27 +102,36 @@ two to three times the build. Neither figure has been measured here.
 
 ### Building it: `scripts/build_toolchain.py` (Decided, #1)
 
-`toolchain.toml` pins what to build: the family, the `<build>` number, and the LLVM
-release by tag, commit and source checksum. The script runs five steps, each
-available on its own with `--steps`:
+`toolchain.toml` pins what to build: the family, the `<build>` number, the LLVM
+release by tag, commit and source checksum, and the glibc release linked into the
+tools (#2, "Host portability" below). The script runs six steps, each available on
+its own with `--steps`:
 
 | Step | What it does |
 |---|---|
-| `fetch` | downloads the release's source tarball and refuses it unless its SHA-256 matches `toolchain.toml` |
-| `extract` | unpacks it under `work/src/` |
+| `fetch` | downloads the LLVM and glibc source tarballs and refuses each unless its SHA-256 matches `toolchain.toml` |
+| `extract` | unpacks them under `work/src/` |
+| `sysroot` | builds glibc with GCC and installs it, with the kernel headers, into `work/sysroot/glibc-<version>/` |
 | `configure` | runs CMake with the flags below |
 | `build` | `ninja install-distribution-stripped`: builds and installs only the distribution components, without symbols |
-| `finish` | copies the license notices to `licenses/` and writes `yam-toolchain.json` |
+| `finish` | ships glibc's source, copies the license notices to `licenses/`, fails unless every tool is static, and writes `yam-toolchain.json` |
 
 ```bash
-python3 scripts/build_toolchain.py --cc gcc --cxx g++ --linker lld
+python3 scripts/build_toolchain.py --cc clang --cxx clang++ --gcc gcc --linker lld
 ```
 
-It needs Python 3.11 or newer (standard library only), CMake, Ninja and a C/C++
-compiler, and runs the same way locally and in CI. Everything it writes goes under
-`work/`, and the toolchain installs to `work/install/<toolchain>/` unless `--prefix`
-says otherwise. `--cc`, `--cxx` and `--linker` pick the compiler that builds LLVM.
-Which compiler and build environment the published Linux toolchain uses is #2.
+It needs Python 3.11 or newer (standard library only), CMake, Ninja, Clang and LLD
+to build LLVM, and GCC, Make, GNU awk and Bison to build glibc. It runs the same way
+locally and in CI. Everything it writes goes under `work/`, and the toolchain
+installs to `work/install/<toolchain>/` unless `--prefix` says otherwise.
+* `--cc` and `--cxx` must be Clang: it builds LLVM against the sysroot with
+  `--sysroot` and `--gcc-install-dir`. Ubuntu's GCC isn't configured for a sysroot
+  and quietly links the host's own glibc instead.
+* `--gcc` builds glibc (glibc builds only with GCC), and its static libstdc++ and
+  libgcc are linked into the tools.
+* `--kernel-headers` is where the Linux kernel headers are (default
+  `/usr/include`). They only affect the build, never which systems the tools run on.
+  Pinning them comes with M2, which ships kernel headers anyway.
 
 ### CMake configuration (Decided, #1)
 
@@ -130,6 +139,11 @@ Which compiler and build environment the published Linux toolchain uses is #2.
 cmake -G Ninja -S llvm-project-23.1.6.src/llvm -B build \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=<prefix> \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS="--sysroot=<sysroot> --gcc-install-dir=<GCC's library directory>" \
+  -DCMAKE_CXX_FLAGS="--sysroot=<sysroot> --gcc-install-dir=<GCC's library directory>" \
+  -DCMAKE_EXE_LINKER_FLAGS=-static \
+  -DLLVM_BUILD_STATIC=ON \
   -DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
   -DLLVM_TARGETS_TO_BUILD="X86;AArch64;RISCV" \
   -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;lld;clang-scan-deps;llvm-ar;llvm-ranlib;clangd" \
@@ -147,14 +161,19 @@ cmake -G Ninja -S llvm-project-23.1.6.src/llvm -B build \
   -DLLVM_FORCE_VC_REPOSITORY=https://github.com/llvm/llvm-project.git \
   -DLLVM_FORCE_VC_REVISION=<the pinned commit> \
   -DLLVM_PARALLEL_COMPILE_JOBS=<about one per 2 GiB of memory, at most one per CPU> \
-  -DLLVM_PARALLEL_LINK_JOBS=<about one per 4 GiB of memory>
+  -DLLVM_PARALLEL_LINK_JOBS=<about one per 4 GiB of memory> \
+  -DLLVM_USE_LINKER=lld
 ```
 
+* **Every tool is static** (`LLVM_BUILD_STATIC`), linked with the sysroot's glibc
+  and GCC's libstdc++ and libgcc ("Host portability" below). `-static` is also in
+  `CMAKE_EXE_LINKER_FLAGS`, so CMake's own compiler checks link the same way: a
+  dynamic link would look for the host's `libgcc_s.so.1` inside the sysroot.
 * `LLVM_TARGETS_TO_BUILD` covers every Tier 1 and Tier 2 architecture
   ([platforms.md](platforms.md)), so one host toolchain can cross-compile to all of
   them.
-* **No optional system libraries** (zlib, zstd, libxml2, libedit, libpfm, Z3), so
-  the tools need nothing at run time beyond the C and C++ runtime. The costs: no
+* **No optional system libraries** (zlib, zstd, libxml2, libedit, libpfm, Z3):
+  there are none in the sysroot to link statically. The costs: no
   compressed debug sections, and `llvm-mt` isn't built, because it needs libxml2.
   `llvm-mt` is an M4 tool for Windows; how to build it is decided then.
 * **No `LLVM_ENABLE_RUNTIMES`.** The runtimes come from recipes (#3), never from
@@ -171,15 +190,35 @@ cmake -G Ninja -S llvm-project-23.1.6.src/llvm -B build \
   `--compile-jobs` and `--link-jobs` override the caps.
 * **Each tool links LLVM statically.** Building with one shared `libLLVM` instead
   (`LLVM_LINK_LLVM_DYLIB`) would make the toolchain smaller. That's a later size
-  optimization; the static tools are 376 MB together (below).
+  optimization; the tools are 333 MB together (below).
 
 `install-distribution-stripped` installs only the listed components:
 `clang` brings its `clang++`, `clang-cpp` and `clang-cl` names, `lld` its `ld.lld`,
 `ld64.lld`, `lld-link` and `wasm-ld` names, and `llvm-ranlib` is a name for
-`llvm-ar` (checked in the first build, below).
+`llvm-ar` (checked in both builds, below).
+
+### Static build (measured, #2)
+
+`llvm-23.1.6-1`, built on 2026-11-29 from a fresh build tree with
+`/usr/bin/time -v python3 scripts/build_toolchain.py --cc clang --cxx clang++ --gcc /usr/bin/gcc --linker lld`
+on the same machine as the first build, with Homebrew Clang and LLD 23.1.6
+building LLVM, GCC 13 building glibc 2.44, and 5 compile jobs:
+
+| | |
+|---|---|
+| Installed size | 333 MB: `clang-23` 120 MB, `lld` 78 MB, `clangd` 57 MB, `clang-scan-deps` 37 MB, `llvm-ar` 19 MB; glibc's source (`src/`) 20 MB; licenses 284 KB |
+| Build time | glibc sysroot 2 min 0 s; LLVM 44 min 59 s (13,457 s user, 498 s system) |
+| Peak memory of one process | 1.9 GB |
+| Static | every tool is `statically linked, for GNU/Linux 3.2.0`; `finish` checks that none asks for a dynamic loader |
+| Check | in an unprivileged chroot holding only the toolchain (no libc, no loader, no `/dev`, empty environment): `clang` compiles, `llvm-ar`/`llvm-ranlib` archive, `ld.lld` links a freestanding program that runs, `clang-scan-deps -format=p1689` scans a module, and `clangd` answers `initialize`. With no `HOME`, `clang` still works; a `~user` path fails with an ordinary error. On the host, a hello-world built with `clang++ -fuse-ld=lld` runs |
+
+This build was faster than the first one, but the two can't be compared: the first
+used GCC and was interrupted, and neither ran on an idle machine for timing. #4
+measures the build in CI.
 
 ### First build (measured, #1)
 
+Before #2, with the tools linked dynamically against the host's glibc 2.39.
 `llvm-23.1.6-1`, built on 2026-11-28 with
 `/usr/bin/time -v python3 scripts/build_toolchain.py --cc /usr/bin/gcc --cxx /usr/bin/g++ --linker lld`
 on WSL2 Ubuntu 24.04 (glibc 2.39), 12 CPUs, 11 GiB of memory, GCC 13, lld 23.1.6,
@@ -223,7 +262,8 @@ so `clang++` finds its resource headers with no extra flags:
 ├── lib/clang/23/include/               # Clang resource headers
 ├── src/
 │   ├── runtimes/                       # libc++, libc++abi, libunwind, compiler-rt source
-│   └── recipes/<triplet>.json          # how yam builds them for each target triplet
+│   ├── recipes/<triplet>.json          # how yam builds them for each target triplet
+│   └── glibc/glibc-<version>.tar.xz    # the glibc linked into the tools (LGPL 2.1)
 ├── libc/
 │   ├── glibc/include/                  # glibc headers (newest supported)
 │   ├── glibc/symbols                   # the symbol table
@@ -248,11 +288,37 @@ The size of `src/` and `libc/` isn't measured yet.
   the host's OS and architecture.
 * Signing and provenance: see [ci.md](ci.md).
 
-## Host portability (Open)
+## Host portability (Decided, #2)
 
-A Linux toolchain built on a recent distribution only runs where that glibc or a
-newer one is present. Options: build in an older-glibc container (for example one
-like Python's `manylinux_2_28` images), or link the tools statically. Decide in the
-first-milestone build issue, and record the oldest glibc the tools themselves run on
-in [platforms.md](platforms.md). That's separate from which glibc versions the
-toolchain can build programs for.
+**The Linux tools are static, linked with a recent glibc** (2.44 in `llvm-23.1.6-1`),
+so they run on any x86_64 Linux with kernel 3.2 or newer, whatever C library it has,
+or none. That covers RHEL 7 (kernel 3.10), Alpine and minimal containers; so far
+it's been checked in a chroot with no C library, not on those systems themselves. This is separate from which
+glibc versions the toolchain builds programs for, which yam's stubs decide.
+
+Why this over the alternatives:
+
+| Option | Runs on | Cost |
+|---|---|---|
+| **Static, with glibc (chosen)** | any Linux, kernel 3.2+ | glibc's source ships with the toolchain (LGPL 2.1, below); NSS and `dlopen` don't work in a static binary, and LLVM needs neither (below) |
+| Dynamic, built in a glibc 2.28 container (like `manylinux_2_28`) | glibc 2.28 and newer only | a container to build in; yam would have to check the host's glibc before installing, or the tools fail with a loader error |
+| Static, with musl | any Linux | musl's `malloc` and `memcpy` are slow for Clang's workload, and LLVM has no way to link mimalloc in on Linux; the cost wasn't measured |
+| glibc shipped as shared libraries | any Linux | the loader's path is absolute, so `yam toolchain install` would have to rewrite every tool's ELF header |
+
+* **glibc is the newest release when the toolchain is built**, pinned in
+  `toolchain.toml` by checksum. Its signature was checked against the GNU keyring.
+  A newer glibc doesn't narrow where the tools run: its minimum kernel (3.2 for
+  x86_64) is what matters, and it's recorded in `yam-toolchain.json`.
+* **glibc is configured without SELinux and libgd** (`--without-selinux
+  --without-gd`). Only `nscd`, `makedb` and `memusagestat` use them, and none ships.
+* **NSS and `dlopen`.** LLVM calls NSS twice: `getpwuid_r` to find the home
+  directory when `HOME` isn't set, and `getpwnam_r` to expand `~user`. In a static
+  binary, both fail cleanly on a system without glibc. With no `HOME`, `clang` works
+  (checked above). The toolchain uses no `dlopen` plugins.
+* **The LGPL's conditions** for statically linking glibc (§6):
+  * glibc's unmodified source ships in the toolchain, as `src/glibc/glibc-<version>.tar.xz`
+  * `licenses/glibc/` holds its license files and a `NOTICE` saying the tools contain
+    glibc, and how to relink them with a modified one: rebuild from this repo's
+    public script and pins
+  * libstdc++ and libgcc are under the GCC Runtime Library Exception, which asks
+    nothing for static linking

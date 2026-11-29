@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Build a single-stage LLVM toolchain for yam (toolchains#1).
+"""Build a single-stage LLVM toolchain for yam (toolchains#1, #2).
 
-Reads the pinned release from toolchain.toml, then runs these steps in order:
+Reads the pinned releases from toolchain.toml, then runs these steps in order:
 
-    fetch      download the source tarball and verify its SHA-256
-    extract    unpack it under the work directory
-    configure  CMake + Ninja, single-stage, with the host's compiler
+    fetch      download the LLVM and glibc source tarballs and verify their SHA-256
+    extract    unpack them under the work directory
+    sysroot    build glibc into a sysroot, with the kernel headers
+    configure  CMake + Ninja, single-stage, every tool linked statically
     build      build and install only the distribution components, stripped
-    finish     copy license notices and write yam-toolchain.json
+    finish     ship glibc's source and the license notices, check that every tool
+               is static, and write yam-toolchain.json
 
-Each step can be run on its own with --steps, and fetch/extract skip work that's
-already done. The same script runs locally and in CI. It needs Python 3.11+, CMake,
-Ninja and a C/C++ compiler, and uses only the standard library.
+Each step can be run on its own with --steps, and fetch/extract/sysroot skip work
+that's already done. The same script runs locally and in CI. It needs Python 3.11+,
+CMake, Ninja, Clang and LLD to build LLVM, and GCC, Make, GNU awk and Bison to
+build glibc. It uses only the standard library.
 
 Every tool is run directly with an argument list, never through a shell.
 """
@@ -24,6 +27,7 @@ import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -35,7 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PIN_FILE = ROOT / "toolchain.toml"
 
-STEPS = ("fetch", "extract", "configure", "build", "finish")
+STEPS = ("fetch", "extract", "sysroot", "configure", "build", "finish")
 
 # What the toolchain installs (LLVM_DISTRIBUTION_COMPONENTS). docs/architecture.md
 # gives the reason for each.
@@ -60,18 +64,51 @@ TARGETS_TO_BUILD = ("X86", "AArch64", "RISCV")
 
 UPSTREAM_REPOSITORY = "https://github.com/llvm/llvm-project.git"
 
+# glibc's license files, shipped in licenses/glibc/.
+GLIBC_LICENSE_FILES = ("COPYING.LIB", "COPYING.LESSERv2", "COPYINGv2", "LICENSES")
+
+# The kernel header directories glibc builds against.
+KERNEL_HEADER_DIRS = ("linux", "asm-generic", "asm")
+
+GLIBC_NOTICE = """\
+The tools in bin/ are statically linked with the GNU C Library (glibc) {version},
+which is licensed under the GNU Lesser General Public License, version 2.1 or later
+(COPYING.LIB here). Its unmodified source is in src/glibc/{tarball}.
+
+To relink the tools with a modified glibc, rebuild the toolchain from source:
+everything it's built from is public. The build script and pins are at
+https://github.com/yet-another-make/toolchains (scripts/build_toolchain.py,
+toolchain.toml); point its sysroot step at your glibc source.
+
+The tools are also statically linked with GCC's libstdc++ and libgcc, under the GCC
+Runtime Library Exception.
+"""
+
+
+@dataclass(frozen=True)
+class Download:
+    """A pinned source tarball."""
+
+    url: str
+    sha256: str
+
+    @property
+    def tarball(self) -> str:
+        return self.url.rsplit("/", 1)[-1]
+
 
 @dataclass(frozen=True)
 class Pin:
-    """The release to build, from toolchain.toml."""
+    """The releases to build, from toolchain.toml."""
 
     family: str
     build: int
     version: str
     tag: str
     commit: str
-    url: str
-    sha256: str
+    llvm: Download
+    glibc_version: str
+    glibc: Download
 
     @property
     def name(self) -> str:
@@ -79,31 +116,34 @@ class Pin:
         return f"{self.family}-{self.version}-{self.build}"
 
     @property
-    def tarball(self) -> str:
-        return self.url.rsplit("/", 1)[-1]
-
-    @property
     def source_dir_name(self) -> str:
         return f"llvm-project-{self.version}.src"
+
+    @property
+    def glibc_dir_name(self) -> str:
+        return f"glibc-{self.glibc_version}"
 
 
 def load_pin(path: Path = PIN_FILE) -> Pin:
     with path.open("rb") as f:
         data = tomllib.load(f)
-    toolchain, llvm = data["toolchain"], data["llvm"]
+    toolchain, llvm, glibc = data["toolchain"], data["llvm"], data["glibc"]
     pin = Pin(
         family=toolchain["family"],
         build=int(toolchain["build"]),
         version=llvm["version"],
         tag=llvm["tag"],
         commit=llvm["commit"],
-        url=llvm["url"],
-        sha256=llvm["sha256"].lower(),
+        llvm=Download(llvm["url"], llvm["sha256"].lower()),
+        glibc_version=glibc["version"],
+        glibc=Download(glibc["url"], glibc["sha256"].lower()),
     )
     if pin.build < 1:
         raise ValueError(f"{path}: build must be 1 or more, not {pin.build}")
     if pin.tag != f"llvmorg-{pin.version}":
         raise ValueError(f"{path}: tag {pin.tag} doesn't match version {pin.version}")
+    if pin.glibc.tarball != f"{pin.glibc_dir_name}.tar.xz":
+        raise ValueError(f"{path}: glibc url doesn't match version {pin.glibc_version}")
     return pin
 
 
@@ -145,19 +185,29 @@ def default_link_jobs() -> int:
     return jobs_for_memory(4)
 
 
+def sysroot_flags(sysroot: Path, gcc_install_dir: Path) -> str:
+    """Clang flags that compile and link against the sysroot's glibc, with GCC's
+    libstdc++ and libgcc. Clang needs --gcc-install-dir because the GCC isn't inside
+    the sysroot."""
+    return f"--sysroot={sysroot} --gcc-install-dir={gcc_install_dir}"
+
+
 def cmake_args(
     pin: Pin,
     source: Path,
     build: Path,
     prefix: Path,
     *,
-    cc: str | None,
-    cxx: str | None,
+    sysroot: Path,
+    gcc_install_dir: Path,
+    cc: str,
+    cxx: str,
     linker: str | None,
     compile_jobs: int,
     link_jobs: int,
 ) -> list[str]:
     """The CMake configure command line. docs/architecture.md records the result."""
+    flags = sysroot_flags(sysroot, gcc_install_dir)
     args = [
         "cmake",
         "-G",
@@ -168,6 +218,18 @@ def cmake_args(
         str(build),
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        f"-DCMAKE_C_COMPILER={cc}",
+        f"-DCMAKE_CXX_COMPILER={cxx}",
+        # Every tool links glibc, libstdc++ and libgcc statically, from the sysroot
+        # and GCC, so the tools run on any Linux with kernel 3.2 or newer
+        # (docs/platforms.md, "Hosts").
+        f"-DCMAKE_C_FLAGS={flags}",
+        f"-DCMAKE_CXX_FLAGS={flags}",
+        # -static from the first link, so CMake's own compiler checks link the way
+        # the tools do: a dynamic link would look for the host's libgcc_s.so.1
+        # inside the sysroot.
+        "-DCMAKE_EXE_LINKER_FLAGS=-static",
+        "-DLLVM_BUILD_STATIC=ON",
         f"-DLLVM_ENABLE_PROJECTS={';'.join(PROJECTS)}",
         f"-DLLVM_TARGETS_TO_BUILD={';'.join(TARGETS_TO_BUILD)}",
         f"-DLLVM_DISTRIBUTION_COMPONENTS={';'.join(DISTRIBUTION_COMPONENTS)}",
@@ -176,8 +238,8 @@ def cmake_args(
         "-DLLVM_INCLUDE_BENCHMARKS=OFF",
         "-DLLVM_INCLUDE_EXAMPLES=OFF",
         "-DLLVM_INCLUDE_DOCS=OFF",
-        # No optional system libraries, so the tools need nothing beyond the C and
-        # C++ runtime at run time (docs/architecture.md, "Host portability").
+        # No optional system libraries: there are none to link statically, and the
+        # tools need nothing at run time.
         "-DLLVM_ENABLE_ZLIB=OFF",
         "-DLLVM_ENABLE_ZSTD=OFF",
         "-DLLVM_ENABLE_LIBXML2=OFF",
@@ -191,10 +253,6 @@ def cmake_args(
         f"-DLLVM_PARALLEL_COMPILE_JOBS={compile_jobs}",
         f"-DLLVM_PARALLEL_LINK_JOBS={link_jobs}",
     ]
-    if cc:
-        args.append(f"-DCMAKE_C_COMPILER={cc}")
-    if cxx:
-        args.append(f"-DCMAKE_CXX_COMPILER={cxx}")
     if linker:
         args.append(f"-DLLVM_USE_LINKER={linker}")
     return args
@@ -205,28 +263,33 @@ def run(args: list[str], **kwargs) -> None:
     subprocess.run(args, check=True, **kwargs)
 
 
-def fetch(pin: Pin, downloads: Path) -> Path:
+def output_of(args: list[str]) -> str:
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def fetch(download: Download, downloads: Path) -> Path:
     downloads.mkdir(parents=True, exist_ok=True)
-    tarball = downloads / pin.tarball
-    if tarball.exists() and sha256_of(tarball) == pin.sha256:
+    tarball = downloads / download.tarball
+    if tarball.exists() and sha256_of(tarball) == download.sha256:
         print(f"fetch: {tarball} is already downloaded and verified")
         return tarball
     partial = tarball.with_name(tarball.name + ".part")
-    print(f"fetch: {pin.url}")
-    with urllib.request.urlopen(pin.url) as response, partial.open("wb") as out:
+    print(f"fetch: {download.url}")
+    with urllib.request.urlopen(download.url) as response, partial.open("wb") as out:
         shutil.copyfileobj(response, out, 1 << 20)
     actual = sha256_of(partial)
-    if actual != pin.sha256:
+    if actual != download.sha256:
         partial.unlink()
         raise SystemExit(
-            f"error: {pin.tarball} has SHA-256 {actual}, but toolchain.toml pins {pin.sha256}"
+            f"error: {download.tarball} has SHA-256 {actual}, "
+            f"but toolchain.toml pins {download.sha256}"
         )
     partial.replace(tarball)
     return tarball
 
 
-def extract(pin: Pin, tarball: Path, sources: Path) -> Path:
-    source = sources / pin.source_dir_name
+def extract(tarball: Path, sources: Path, dir_name: str) -> Path:
+    source = sources / dir_name
     done = source / ".extracted"
     if done.exists():
         print(f"extract: {source} is already extracted")
@@ -241,8 +304,139 @@ def extract(pin: Pin, tarball: Path, sources: Path) -> Path:
     return source
 
 
-def finish(pin: Pin, source: Path, prefix: Path, configure: list[str]) -> None:
+def kernel_version(headers: Path) -> str:
+    """The version of a kernel headers tree, from linux/version.h."""
+    for line in (headers / "linux" / "version.h").read_text().splitlines():
+        parts = line.split()
+        if parts[:2] == ["#define", "LINUX_VERSION_CODE"]:
+            code = int(parts[2])
+            return f"{code >> 16}.{(code >> 8) & 0xFF}.{code & 0xFF}"
+    raise ValueError(f"{headers}/linux/version.h has no LINUX_VERSION_CODE")
+
+
+def install_kernel_headers(headers: Path, include: Path) -> None:
+    """Copy the kernel headers glibc and LLVM build against. `asm` is found either
+    directly or under the multiarch directory, as on Debian and Ubuntu."""
+    include.mkdir(parents=True, exist_ok=True)
+    for name in KERNEL_HEADER_DIRS:
+        candidates = [headers / name, headers / f"{platform.machine()}-linux-gnu" / name]
+        found = next((c for c in candidates if c.is_dir()), None)
+        if found is None:
+            raise SystemExit(f"error: no {name}/ kernel headers under {headers}")
+        shutil.copytree(found, include / name, dirs_exist_ok=True)
+
+
+def build_sysroot(
+    pin: Pin,
+    glibc_source: Path,
+    build: Path,
+    sysroot: Path,
+    *,
+    gcc: str,
+    kernel_headers: Path,
+    jobs: int | None,
+) -> None:
+    """Build glibc with GCC and install it, with the kernel headers, into `sysroot`."""
+    done = sysroot / ".complete"
+    if done.exists() and done.read_text().strip() == pin.glibc_dir_name:
+        print(f"sysroot: {sysroot} already has {pin.glibc_dir_name}")
+        return
+    for tool in ("make", "gawk", "bison"):
+        if shutil.which(tool) is None:
+            raise SystemExit(f"error: building glibc needs `{tool}` on PATH")
+    for path in (sysroot, build):
+        if path.exists():
+            shutil.rmtree(path)
+    include = sysroot / "usr" / "include"
+    install_kernel_headers(kernel_headers, include)
+    build.mkdir(parents=True)
+    run(
+        [
+            str(glibc_source / "configure"),
+            "--prefix=/usr",
+            f"--with-headers={include}",
+            "--disable-werror",
+            "--disable-nscd",
+            "--disable-timezone-tools",
+            # Optional parts that link host libraries; the sysroot has only glibc
+            # and the kernel headers, and the toolchain needs neither.
+            "--without-selinux",
+            "--without-gd",
+            f"CC={gcc}",
+        ],
+        cwd=build,
+    )
+    make = ["make", "-C", str(build), f"-j{jobs or os.cpu_count() or 1}"]
+    run(make)
+    run(make + ["install", f"DESTDIR={sysroot}"])
+    done.write_text(pin.glibc_dir_name + "\n")
+
+
+def gcc_install_dir(gcc: str) -> Path:
+    """GCC's own library directory, where libstdc++.a and libgcc.a are."""
+    return Path(output_of([gcc, "-print-libgcc-file-name"])).parent
+
+
+def has_interpreter(path: Path) -> bool:
+    """Whether an ELF file asks for a dynamic loader (a PT_INTERP program header).
+
+    A static executable has none, so it runs whatever C library the system has, or
+    none at all.
+    """
+    with path.open("rb") as f:
+        header = f.read(64)
+        if header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+            raise ValueError(f"{path} isn't a 64-bit little-endian ELF file")
+        (phoff,) = struct.unpack_from("<Q", header, 0x20)
+        phentsize, phnum = struct.unpack_from("<HH", header, 0x36)
+        f.seek(phoff)
+        table = f.read(phentsize * phnum)
+    pt_interp = 3
+    return any(
+        struct.unpack_from("<I", table, i * phentsize)[0] == pt_interp for i in range(phnum)
+    )
+
+
+def check_static(bin_dir: Path) -> list[str]:
+    """Every executable in bin/, which must all be static."""
+    tools = sorted(p for p in bin_dir.iterdir() if p.is_file() and not p.is_symlink())
+    dynamic = [p.name for p in tools if has_interpreter(p)]
+    if dynamic:
+        raise SystemExit(f"error: these tools aren't static: {', '.join(dynamic)}")
+    return [p.name for p in tools]
+
+
+def ship_glibc(pin: Pin, glibc_source: Path, tarball: Path, prefix: Path) -> None:
+    """glibc's source and license, as LGPL 2.1 requires of static linking."""
+    src = prefix / "src" / "glibc"
+    if src.exists():
+        shutil.rmtree(src)
+    src.mkdir(parents=True)
+    shutil.copy2(tarball, src / tarball.name)
+    licenses = prefix / "licenses" / "glibc"
+    licenses.mkdir(parents=True, exist_ok=True)
+    for name in GLIBC_LICENSE_FILES:
+        shutil.copy2(glibc_source / name, licenses / name)
+    (licenses / "NOTICE").write_text(
+        GLIBC_NOTICE.format(version=pin.glibc_version, tarball=tarball.name)
+    )
+
+
+def finish(
+    pin: Pin,
+    source: Path,
+    prefix: Path,
+    configure: list[str],
+    *,
+    glibc_source: Path,
+    glibc_tarball: Path,
+    kernel_headers: str,
+    work: Path,
+    build_tools: dict[str, str],
+) -> None:
     copy_licenses(source, prefix / "licenses")
+    ship_glibc(pin, glibc_source, glibc_tarball, prefix)
+    tools = check_static(prefix / "bin")
     metadata = {
         "name": pin.name,
         "family": pin.family,
@@ -252,24 +446,38 @@ def finish(pin: Pin, source: Path, prefix: Path, configure: list[str]) -> None:
         "source": {
             "tag": pin.tag,
             "commit": pin.commit,
-            "url": pin.url,
-            "sha256": pin.sha256,
+            "url": pin.llvm.url,
+            "sha256": pin.llvm.sha256,
         },
+        "host_libc": {
+            "name": "glibc",
+            "version": pin.glibc_version,
+            "linking": "static",
+            "minimum_kernel": "3.2",
+            "source": {"url": pin.glibc.url, "sha256": pin.glibc.sha256},
+            "kernel_headers": kernel_headers,
+        },
+        "built_with": build_tools,
         "components": list(DISTRIBUTION_COMPONENTS),
-        "cmake": configure_flags(configure),
+        "tools": tools,
+        "cmake": configure_flags(configure, work),
     }
     path = prefix / "yam-toolchain.json"
     path.write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"finish: wrote {path}")
 
 
-def configure_flags(configure: list[str]) -> list[str]:
-    """The -D flags of a configure command, without machine-specific paths."""
-    return [
+def configure_flags(configure: list[str], work: Path | None = None) -> list[str]:
+    """The -D flags of a configure command, without the install prefix, and with the
+    work directory written as <work> so the record doesn't depend on the machine."""
+    flags = [
         arg
         for arg in configure
         if arg.startswith("-D") and not arg.startswith("-DCMAKE_INSTALL_PREFIX=")
     ]
+    if work is not None:
+        flags = [f.replace(str(work), "<work>") for f in flags]
+    return flags
 
 
 def copy_licenses(source: Path, dest: Path) -> None:
@@ -296,13 +504,17 @@ def copy_licenses(source: Path, dest: Path) -> None:
             shutil.copy2(path, target)
 
 
+def first_line(args: list[str]) -> str:
+    return output_of(args).splitlines()[0]
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "--work-dir",
         type=Path,
         default=ROOT / "work",
-        help="downloads, sources and the build tree (default: ./work)",
+        help="downloads, sources, the sysroot and the build trees (default: ./work)",
     )
     parser.add_argument(
         "--prefix",
@@ -314,9 +526,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=",".join(STEPS),
         help=f"comma-separated steps to run (default: all of {','.join(STEPS)})",
     )
-    parser.add_argument("--cc", default=os.environ.get("CC"), help="host C compiler (default: $CC)")
     parser.add_argument(
-        "--cxx", default=os.environ.get("CXX"), help="host C++ compiler (default: $CXX)"
+        "--cc",
+        default=os.environ.get("CC", "clang"),
+        help="Clang, to build LLVM (default: $CC or clang)",
+    )
+    parser.add_argument(
+        "--cxx",
+        default=os.environ.get("CXX", "clang++"),
+        help="Clang's C++ driver, to build LLVM (default: $CXX or clang++)",
+    )
+    parser.add_argument(
+        "--gcc",
+        default="gcc",
+        help="GCC, to build glibc; its libstdc++ and libgcc are linked into the tools",
+    )
+    parser.add_argument(
+        "--kernel-headers",
+        type=Path,
+        default=Path("/usr/include"),
+        help="where the Linux kernel headers are (default: /usr/include)",
     )
     parser.add_argument(
         "--linker", help="linker for building LLVM itself (LLVM_USE_LINKER), e.g. lld"
@@ -333,7 +562,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=default_link_jobs(),
         help="parallel link jobs (default: one per 4 GiB of memory)",
     )
-    parser.add_argument("-j", "--jobs", type=int, help="Ninja jobs (default: Ninja's)")
+    parser.add_argument("-j", "--jobs", type=int, help="Ninja and Make jobs (default: theirs)")
     args = parser.parse_args(argv)
     steps = [s.strip() for s in args.steps.split(",") if s.strip()]
     unknown = [s for s in steps if s not in STEPS]
@@ -348,13 +577,19 @@ def main(argv: list[str]) -> int:
     pin = load_pin()
     work = args.work_dir.resolve()
     prefix = (args.prefix or work / "install" / pin.name).resolve()
-    source = work / "src" / pin.source_dir_name
+    downloads, sources = work / "downloads", work / "src"
+    source = sources / pin.source_dir_name
+    glibc_source = sources / pin.glibc_dir_name
+    sysroot = work / "sysroot" / pin.glibc_dir_name
     build = work / "build" / pin.name
+    gcc_dir = gcc_install_dir(args.gcc)
     configure = cmake_args(
         pin,
         source,
         build,
         prefix,
+        sysroot=sysroot,
+        gcc_install_dir=gcc_dir,
         cc=args.cc,
         cxx=args.cxx,
         linker=args.linker,
@@ -364,9 +599,21 @@ def main(argv: list[str]) -> int:
     print(f"toolchain {pin.name} for {host()}, installing to {prefix}")
 
     if "fetch" in args.steps or "extract" in args.steps:
-        tarball = fetch(pin, work / "downloads")
+        llvm_tarball = fetch(pin.llvm, downloads)
+        glibc_tarball = fetch(pin.glibc, downloads)
         if "extract" in args.steps:
-            source = extract(pin, tarball, work / "src")
+            source = extract(llvm_tarball, sources, pin.source_dir_name)
+            glibc_source = extract(glibc_tarball, sources, pin.glibc_dir_name)
+    if "sysroot" in args.steps:
+        build_sysroot(
+            pin,
+            glibc_source,
+            work / "build" / pin.glibc_dir_name,
+            sysroot,
+            gcc=args.gcc,
+            kernel_headers=args.kernel_headers,
+            jobs=args.jobs,
+        )
     if "configure" in args.steps:
         run(configure)
     if "build" in args.steps:
@@ -375,7 +622,20 @@ def main(argv: list[str]) -> int:
             ninja += ["-j", str(args.jobs)]
         run(ninja + ["install-distribution-stripped"])
     if "finish" in args.steps:
-        finish(pin, source, prefix, configure)
+        finish(
+            pin,
+            source,
+            prefix,
+            configure,
+            glibc_source=glibc_source,
+            glibc_tarball=downloads / pin.glibc.tarball,
+            kernel_headers=kernel_version(sysroot / "usr" / "include"),
+            work=work,
+            build_tools={
+                "cc": first_line([args.cxx, "--version"]),
+                "gcc": first_line([args.gcc, "--version"]),
+            },
+        )
     return 0
 
 
