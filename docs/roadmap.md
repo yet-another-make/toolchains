@@ -2,7 +2,7 @@
 
 The plan of record for this repo. Issue `#N` here is a GitHub issue in
 `yet-another-make/toolchains`, and `yam#N` is one in the yam repo. Numbers are added
-when the issues are filed.
+when the issues are filed; M1's are filed (#1–#7).
 
 What yam needs from this repo:
 * **yam#30** (`yam toolchain install`) and **yam#32** (two-tier path resolution)
@@ -30,37 +30,37 @@ What yam needs from this repo:
 Exit: `ghcr.io/yet-another-make/toolchains:22.1.8-1` is published for Linux x86_64,
 its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
 
-1. **Build script: single-stage toolchain.**
+1. **#1 Build script: single-stage toolchain.**
    * Pinned `llvm-project` source (`llvmorg-22.1.8`, checksum verified).
    * Components: Clang, LLD, `clang-scan-deps`, `llvm-ar`/`llvm-ranlib`, `clangd`
      and the license notices ([architecture.md](architecture.md)).
    * Install only the distribution components, and write `yam-toolchain.json`.
    * Runs the same way locally and in CI.
-2. **Choose the Linux host baseline:** the oldest glibc the tools themselves run on
+2. **#2 Choose the Linux host baseline:** the oldest glibc the tools themselves run on
    (an older-glibc build container, or static tools), recorded in
    [platforms.md](platforms.md).
-3. **Recipe format and the host's recipe.**
+3. **#3 Recipe format and the host's recipe.**
    * Define the recipe format ([targets.md](targets.md)).
    * Export the `x86_64-linux-gnu` recipe for libc++, libc++abi, libunwind and
      compiler-rt from LLVM's runtimes build.
    * Ship it, with the runtime sources, in `src/`.
    * Decide how yam points Clang at an installed triplet's compiler-rt.
-4. **CI build on a hosted runner, and its measured cost.**
+4. **#4 CI build on a hosted runner, and its measured cost.**
    * A workflow builds the toolchain for Linux x86_64, then builds the host's
      runtimes from the recipe and checks them against CMake's build.
    * Upload the toolchain tarball as a workflow artifact.
    * Record the wall time and peak disk in [ci.md](ci.md), and the runtime build
      time in [targets.md](targets.md)'s "Measured build costs".
    * If the build doesn't fit in 6 hours, apply the fallbacks listed in ci.md.
-5. **Smoke test.** With the toolchain and the host's runtimes:
+5. **#5 Smoke test.** With the toolchain and the host's runtimes:
    * an `import std` program builds and runs
    * the triplet's `libc++.modules.json` resolves
    * a static library builds with the toolchain's `llvm-ar`
    * `clangd` starts and answers a request
-6. **Validate against yam.** With `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` set to the
+6. **#6 Validate against yam.** With `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` set to the
    toolchain, and the host's runtimes passed with flags, yam's own tests pass in CI,
    including its benchmark smoke project and the tinyxml2 porting test.
-7. **Publish to GHCR.**
+7. **#7 Publish to GHCR.**
    * On a `v<version>` tag, push the toolchain with `oras` as the Linux x86_64
      manifest of `toolchains:<version>`.
    * Fail if the tag already exists.
