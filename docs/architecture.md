@@ -104,8 +104,8 @@ two to three times the build. Neither figure has been measured here.
 
 `toolchain.toml` pins what to build: the family, the `<build>` number, the LLVM
 release by tag, commit and source checksum, and the glibc release linked into the
-tools (#2, "Host portability" below). The script runs six steps, each available on
-its own with `--steps`:
+tools (#2, "Host portability" below). The script runs seven steps, each available
+on its own with `--steps`:
 
 | Step | What it does |
 |---|---|
@@ -114,6 +114,7 @@ its own with `--steps`:
 | `sysroot` | builds glibc with GCC and installs it, with the kernel headers, into `work/sysroot/glibc-<version>/` |
 | `configure` | runs CMake with the flags below |
 | `build` | `ninja install-distribution-stripped`: builds and installs only the distribution components, without symbols |
+| `runtimes` | builds the host triplet's runtimes with LLVM's CMake build, exports their recipe into `src/recipes/` with the sources it reads in `src/runtimes/`, and proves it ("Recipes from LLVM's runtimes build" below) |
 | `finish` | ships glibc's source, copies the license notices to `licenses/`, fails unless every tool is static, and writes `yam-toolchain.json` |
 
 ```bash
@@ -121,7 +122,8 @@ python3 scripts/build_toolchain.py --cc clang --cxx clang++ --gcc gcc --linker l
 ```
 
 It needs Python 3.11 or newer (standard library only), CMake, Ninja, Clang and LLD
-to build LLVM, and GCC, Make, GNU awk and Bison to build glibc. It runs the same way
+to build LLVM, GCC, Make, GNU awk and Bison to build glibc, and `llvm-objcopy` (from
+any LLVM) to check the runtimes recipe. It runs the same way
 locally and in CI. Everything it writes goes under `work/`, and the toolchain
 installs to `work/install/<toolchain>/` unless `--prefix` says otherwise.
 * `--cc` and `--cxx` must be Clang: it builds LLVM against the sysroot with
@@ -234,17 +236,36 @@ CMake 4.5.0, Ninja 1.13.2:
 
 A clean, uninterrupted build's time is measured in CI by #4.
 
-### Recipes from LLVM's runtimes build (Proposed)
+### Recipes from LLVM's runtimes build (Decided, #3)
 
 The recipes come from LLVM's own CMake build of the runtimes, so they match what
-upstream builds. For each target triplet, this repo's CI:
-1. Configures `llvm-project/runtimes` with the toolchain just built
-   (`LLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind;compiler-rt"`,
-   `LIBCXX_INSTALL_MODULES=ON`, the triplet as the default target).
-2. Exports each runtime's compile commands and generated files (`__config_site`,
-   `libc++.modules.json`) into the recipe ([targets.md](targets.md)).
-3. Builds the runtimes from the recipe with a small driver, and checks the result
-   against CMake's own build of them. That's how a recipe is proven before it ships.
+upstream builds. The format is in [targets.md](targets.md). For each target triplet,
+the `runtimes` step (`scripts/runtimes.py`):
+1. **Builds the runtimes with CMake**, from `llvm-project/runtimes` with the
+   toolchain just built: compiler-rt first, installed as a resource directory, then
+   libc++, libc++abi and libunwind against it. This is the reference.
+2. **Exports the recipe from the build's Ninja files.**
+   * Each installed archive's members come from `ninja -t query`, and each object's
+     compile command from `ninja -t commands -s`. That covers `crtbegin.o`, which
+     CMake builds with a custom command that `compile_commands.json` leaves out.
+     (The compile database also lists objects that aren't built, such as libc++'s
+     shared library's.)
+   * Each installed file is traced by content: to a source file, or else to a
+     generated file shipped with the recipe.
+   * Every file the compiles read, from Ninja's deps log, is shipped in
+     `src/runtimes/`, and nothing else.
+3. **Proves the recipe twice:**
+   * built from the reference's own source tree, every installed file must match
+     the reference, archives member by member, once debug info (which holds build
+     directories) is stripped
+   * built from the shipped sources, it must succeed, so nothing a compile reads is
+     missing from the toolchain
+
+For `x86_64-linux-gnu`: 282 compiles, 11 flag sets, 2,313 source files (22 MB), a
+377 KB recipe and 6 generated files. The step takes 55 s, with the CMake build and
+both recipe builds. Built from shipped sources, the 22 objects that embed source
+paths through `__FILE__` differ from the reference; built from the reference's own
+tree, nothing differs.
 
 ## Installed layout (Proposed)
 
@@ -261,8 +282,9 @@ so `clang++` finds its resource headers with no extra flags:
 │   └── clangd
 ├── lib/clang/23/include/               # Clang resource headers
 ├── src/
-│   ├── runtimes/                       # libc++, libc++abi, libunwind, compiler-rt source
+│   ├── runtimes/                       # the runtime sources the recipes read
 │   ├── recipes/<triplet>.json          # how yam builds them for each target triplet
+│   ├── recipes/<triplet>/files/        # files the runtimes' CMake build generates
 │   └── glibc/glibc-<version>.tar.xz    # the glibc linked into the tools (LGPL 2.1)
 ├── libc/
 │   ├── glibc/include/                  # glibc headers (newest supported)
