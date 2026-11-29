@@ -40,12 +40,11 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    glibc (2.44) inside, so they run on any Linux with kernel 3.2 or newer
    ([platforms.md](platforms.md), [architecture.md](architecture.md) "Host
    portability"). glibc's source ships in the toolchain.
-3. **#3 Recipe format and the host's recipe.**
-   * Define the recipe format ([targets.md](targets.md)).
-   * Export the `x86_64-linux-gnu` recipe for libc++, libc++abi, libunwind and
-     compiler-rt from LLVM's runtimes build.
-   * Ship it, with the runtime sources, in `src/`.
-   * Decide how yam points Clang at an installed triplet's compiler-rt.
+3. **#3 Recipe format and the host's recipe.** Done: the format is in
+   [targets.md](targets.md); the `x86_64-linux-gnu` recipe for compiler-rt
+   (builtins, crt, profile), libc++, libc++abi and libunwind is exported from LLVM's
+   runtimes build, proven against it, and shipped with the runtime sources in `src/`.
+   Each installed triplet gets its own Clang resource directory for compiler-rt.
 4. **#4 CI build on a hosted runner, and its measured cost.**
    * A workflow builds the toolchain for Linux x86_64, then builds the host's
      runtimes from the recipe and checks them against CMake's build.

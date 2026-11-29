@@ -158,6 +158,9 @@ class StepsTest(unittest.TestCase):
             bt.parse_args(["--steps", "sysroot,configure"]).steps, ["sysroot", "configure"]
         )
 
+    def test_runtimes_come_after_the_build_and_before_finish(self):
+        self.assertEqual(bt.STEPS[-3:], ("build", "runtimes", "finish"))
+
 
 class FetchTest(unittest.TestCase):
     def test_a_verified_download_is_reused(self):
@@ -231,6 +234,7 @@ class FinishTest(unittest.TestCase):
                 kernel_headers="6.8.12",
                 work=d,
                 build_tools={"cc": "clang 23"},
+                targets=[{"triplet": "x86_64-linux-gnu"}],
             )
 
             meta = json.loads((prefix / "yam-toolchain.json").read_text())
@@ -240,6 +244,7 @@ class FinishTest(unittest.TestCase):
             self.assertEqual(meta["host_libc"]["version"], "2.44")
             self.assertEqual(meta["host_libc"]["linking"], "static")
             self.assertEqual(meta["tools"], ["clang-23"])
+            self.assertEqual(meta["targets"], [{"triplet": "x86_64-linux-gnu"}])
             licenses = prefix / "licenses"
             self.assertTrue((licenses / "llvm" / "LICENSE.TXT").exists())
             self.assertTrue((licenses / "llvm/lib/Support/BLAKE3/LICENSE").exists())

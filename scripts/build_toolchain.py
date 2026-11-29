@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a single-stage LLVM toolchain for yam (toolchains#1, #2).
+"""Build a single-stage LLVM toolchain for yam (toolchains#1, #2, #3).
 
 Reads the pinned releases from toolchain.toml, then runs these steps in order:
 
@@ -8,6 +8,9 @@ Reads the pinned releases from toolchain.toml, then runs these steps in order:
     sysroot    build glibc into a sysroot, with the kernel headers
     configure  CMake + Ninja, single-stage, every tool linked statically
     build      build and install only the distribution components, stripped
+    runtimes   build the host triplet's runtimes with LLVM's CMake build, export
+               their recipe, ship it with the runtime sources, and prove it by
+               building from it
     finish     ship glibc's source and the license notices, check that every tool
                is static, and write yam-toolchain.json
 
@@ -36,10 +39,12 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+import runtimes
+
 ROOT = Path(__file__).resolve().parent.parent
 PIN_FILE = ROOT / "toolchain.toml"
 
-STEPS = ("fetch", "extract", "sysroot", "configure", "build", "finish")
+STEPS = ("fetch", "extract", "sysroot", "configure", "build", "runtimes", "finish")
 
 # What the toolchain installs (LLVM_DISTRIBUTION_COMPONENTS). docs/architecture.md
 # gives the reason for each.
@@ -56,7 +61,22 @@ DISTRIBUTION_COMPONENTS = (
 # The LLVM projects whose sources go into the components above. Their license files
 # are copied into the toolchain.
 PROJECTS = ("clang", "lld", "clang-tools-extra")
-LICENSED_TREES = ("llvm", "clang", "lld", "clang-tools-extra", "third-party")
+LICENSED_TREES = (
+    "llvm",
+    "clang",
+    "lld",
+    "clang-tools-extra",
+    "third-party",
+    # The runtime sources shipped in src/runtimes/.
+    "compiler-rt",
+    "libcxx",
+    "libcxxabi",
+    "libunwind",
+    "libc",
+)
+
+# The host's target triplet, and the triple Clang uses for it.
+HOST_TRIPLETS = {"x86_64-linux": ("x86_64-linux-gnu", "x86_64-unknown-linux-gnu")}
 
 # Every Tier 1 and Tier 2 architecture (docs/platforms.md), so one host toolchain
 # can build for all of them.
@@ -422,6 +442,80 @@ def ship_glibc(pin: Pin, glibc_source: Path, tarball: Path, prefix: Path) -> Non
     )
 
 
+def build_runtimes(
+    pin: Pin,
+    source: Path,
+    work: Path,
+    prefix: Path,
+    *,
+    objcopy: str,
+    jobs: int | None,
+) -> dict:
+    """The runtimes step: LLVM's CMake build of the host triplet's runtimes as the
+    reference, its recipe exported into the toolchain with the sources it reads,
+    and the recipe proven twice:
+    1. built from the reference's own source tree, it must match the reference
+       exactly once debug info (which holds build paths) is stripped
+    2. built from the shipped sources, it must succeed, so nothing it reads is
+       missing from the toolchain
+    Returns the summary recorded in yam-toolchain.json."""
+    triplet, clang_triple = HOST_TRIPLETS[host()]
+    rwork = work / "runtimes" / triplet
+    resource_headers = prefix / "lib" / "clang" / pin.version.split(".")[0] / "include"
+    stages = runtimes.host_stages(clang_triple, rwork / "stage" / "compiler-rt")
+    reference = runtimes.reference_build(
+        stages, source, rwork, prefix, clang_triple, resource_headers=resource_headers
+    )
+    recipe_dir = prefix / "src" / "recipes" / triplet
+    recipe, files = runtimes.export_recipe(
+        stages,
+        source,
+        rwork,
+        prefix,
+        triplet=triplet,
+        clang_triple=clang_triple,
+        toolchain_name=pin.name,
+        resource_headers=resource_headers,
+        recipe_dir=recipe_dir,
+    )
+    shipped = prefix / "src" / "runtimes"
+    count = runtimes.ship_sources(source, files, shipped)
+
+    def variables(src: Path, name: str) -> dict[str, Path]:
+        return {
+            "toolchain": prefix,
+            "src": src,
+            "recipe": recipe_dir,
+            "out": rwork / name / "out",
+            "obj": rwork / name / "obj",
+        }
+
+    same = variables(source, "from-reference-sources")
+    runtimes.build_from_recipe(recipe, same, jobs=jobs)
+    problems = runtimes.compare(
+        rwork / "stage", same["out"], prefix, objcopy=objcopy, scratch=rwork / "compare"
+    )
+    if problems:
+        raise SystemExit("error: the recipe doesn't match LLVM's build:\n" + "\n".join(problems))
+    from_shipped = runtimes.build_from_recipe(
+        recipe, variables(shipped, "from-shipped-sources"), jobs=jobs
+    )
+    summary = {
+        "triplet": triplet,
+        "recipe": f"src/recipes/{triplet}.json",
+        "libc_headers": recipe["libc"]["headers"],
+        "compiles": sum(len(stage["compiles"]) for stage in recipe["stages"]),
+        "source_files": count,
+        "seconds": {
+            "cmake": {k: round(v, 1) for k, v in reference.items()},
+            "recipe": {k: round(v, 1) for k, v in from_shipped.items()},
+        },
+    }
+    (rwork / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"runtimes: {triplet} recipe matches LLVM's build; {count} source files shipped")
+    return summary
+
+
 def finish(
     pin: Pin,
     source: Path,
@@ -433,6 +527,7 @@ def finish(
     kernel_headers: str,
     work: Path,
     build_tools: dict[str, str],
+    targets: list[dict],
 ) -> None:
     copy_licenses(source, prefix / "licenses")
     ship_glibc(pin, glibc_source, glibc_tarball, prefix)
@@ -460,6 +555,7 @@ def finish(
         "built_with": build_tools,
         "components": list(DISTRIBUTION_COMPONENTS),
         "tools": tools,
+        "targets": targets,
         "cmake": configure_flags(configure, work),
     }
     path = prefix / "yam-toolchain.json"
@@ -562,6 +658,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=default_link_jobs(),
         help="parallel link jobs (default: one per 4 GiB of memory)",
     )
+    parser.add_argument(
+        "--objcopy",
+        default="llvm-objcopy",
+        help="llvm-objcopy, to compare runtimes without debug info (default: from PATH)",
+    )
     parser.add_argument("-j", "--jobs", type=int, help="Ninja and Make jobs (default: theirs)")
     args = parser.parse_args(argv)
     steps = [s.strip() for s in args.steps.split(",") if s.strip()]
@@ -621,7 +722,12 @@ def main(argv: list[str]) -> int:
         if args.jobs:
             ninja += ["-j", str(args.jobs)]
         run(ninja + ["install-distribution-stripped"])
+    if "runtimes" in args.steps:
+        build_runtimes(pin, source, work, prefix, objcopy=args.objcopy, jobs=args.jobs)
     if "finish" in args.steps:
+        triplet, _ = HOST_TRIPLETS[host()]
+        summary = work / "runtimes" / triplet / "summary.json"
+        targets = [json.loads(summary.read_text())] if summary.exists() else []
         finish(
             pin,
             source,
@@ -635,6 +741,7 @@ def main(argv: list[str]) -> int:
                 "cc": first_line([args.cxx, "--version"]),
                 "gcc": first_line([args.gcc, "--version"]),
             },
+            targets=targets,
         )
     return 0
 
