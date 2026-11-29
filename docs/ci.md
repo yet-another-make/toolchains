@@ -28,7 +28,7 @@ If a single-stage build doesn't fit, the fallbacks are, in order:
 
 ## Pipeline (Proposed)
 
-1. **Build the toolchain**, on a tag `v<version>` or a manual run: one job per host
+1. **Build the toolchain**, on a tag `<toolchain>` (`llvm-22.1.8-1`) or a manual run: one job per host
    checks out `llvm-project` at the pinned release tag, configures and builds as in
    [architecture.md](architecture.md), and installs the distribution components.
 2. **Export and prove the recipes**: for each supported target triplet, configure
@@ -42,7 +42,7 @@ If a single-stage build doesn't fit, the fallbacks are, in order:
    * yam's benchmark smoke project and porting test build, with `YAM_CXX` set to the
      toolchain
 4. **Publish**, on a tag only: push each host's toolchain tarball with `oras`, then
-   assemble the image index `ghcr.io/yet-another-make/toolchains:<version>`. A tag
+   assemble the image index `ghcr.io/yet-another-make/toolchains:<toolchain>`. A tag
    that already exists in the registry fails the job: tags are immutable. Nothing is
    published per target triplet.
 

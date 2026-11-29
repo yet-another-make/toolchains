@@ -136,11 +136,11 @@ upstream builds. For each target triplet, this repo's CI:
 
 ## Installed layout (Proposed)
 
-A toolchain unpacks to `~/.yam/toolchain/<version>/` as a normal LLVM install prefix,
+A toolchain unpacks to `~/.yam/toolchain/<toolchain>/` as a normal LLVM install prefix,
 so `clang++` finds its resource headers with no extra flags:
 
 ```text
-<version>/
+<toolchain>/
 ├── bin/
 │   ├── clang, clang++ -> clang
 │   ├── ld.lld, ld64.lld, lld-link -> lld
@@ -171,7 +171,7 @@ The size of `src/` and `libc/` isn't measured yet.
 ## Packaging (Proposed)
 
 * One tarball per host (`.tar.zst`), pushed with `oras` as one manifest of the image
-  index `ghcr.io/yet-another-make/toolchains:<version>`, with the platform set to
+  index `ghcr.io/yet-another-make/toolchains:<toolchain>`, with the platform set to
   the host's OS and architecture.
 * Signing and provenance: see [ci.md](ci.md).
 

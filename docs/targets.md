@@ -24,7 +24,7 @@ version is always the toolchain's own.
 ## What an installed target triplet contains
 
 `yam target install` writes this to
-`~/.yam/targets/<toolchain-version>/<triplet>/`:
+`~/.yam/targets/<toolchain>/<triplet>/`:
 
 ```text
 <triplet>/
