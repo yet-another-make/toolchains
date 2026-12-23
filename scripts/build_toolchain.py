@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a single-stage LLVM toolchain for yam (toolchains#1, #2, #3).
+"""Build a single-stage LLVM toolchain for yam (toolchains#1-#4).
 
 Reads the pinned releases from toolchain.toml, then runs these steps in order:
 
@@ -13,6 +13,7 @@ Reads the pinned releases from toolchain.toml, then runs these steps in order:
                building from it
     finish     ship glibc's source and the license notices, check that every tool
                is static, and write yam-toolchain.json
+    package    write the toolchain's .tar.zst and a report of its sizes
 
 Each step can be run on its own with --steps, and fetch/extract/sysroot skip work
 that's already done. The same script runs locally and in CI. It needs Python 3.11+,
@@ -44,7 +45,11 @@ import runtimes
 ROOT = Path(__file__).resolve().parent.parent
 PIN_FILE = ROOT / "toolchain.toml"
 
-STEPS = ("fetch", "extract", "sysroot", "configure", "build", "runtimes", "finish")
+STEPS = ("fetch", "extract", "sysroot", "configure", "build", "runtimes", "finish", "package")
+
+# zstd's level for the published tarball: smaller downloads, a slower one-time
+# compression in CI.
+ZSTD_LEVEL = 19
 
 # What the toolchain installs (LLVM_DISTRIBUTION_COMPONENTS). docs/architecture.md
 # gives the reason for each.
@@ -563,6 +568,70 @@ def finish(
     print(f"finish: wrote {path}")
 
 
+def tree_size(path: Path) -> int:
+    """Bytes in the files under `path`, not following symlinks."""
+    if path.is_file() or path.is_symlink():
+        return path.lstat().st_size
+    return sum(p.lstat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+def size_report(prefix: Path) -> dict[str, int]:
+    """The installed size of each part of the toolchain: each tool in bin/, then
+    every other top-level directory, and src/ by subdirectory."""
+    parts: dict[str, int] = {}
+    for path in sorted((prefix / "bin").iterdir()):
+        if path.is_file() and not path.is_symlink():
+            parts[f"bin/{path.name}"] = tree_size(path)
+    for path in sorted(prefix.iterdir()):
+        if path.name == "bin":
+            continue
+        if path.name == "src" and path.is_dir():
+            for sub in sorted(path.iterdir()):
+                parts[f"src/{sub.name}"] = tree_size(sub)
+        else:
+            parts[path.name] = tree_size(path)
+    return parts
+
+
+def package(pin: Pin, prefix: Path, dist: Path, *, level: int = ZSTD_LEVEL) -> dict:
+    """Write <dist>/<toolchain>-<host>.tar.zst, unpacking to <toolchain>/, and a
+    JSON report of the installed and compressed sizes next to it."""
+    for tool in ("tar", "zstd"):
+        if shutil.which(tool) is None:
+            raise SystemExit(f"error: packaging needs `{tool}` on PATH")
+    dist.mkdir(parents=True, exist_ok=True)
+    tarball = dist / f"{pin.name}-{host()}.tar.zst"
+    tar = subprocess.Popen(
+        ["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner",
+         "-C", str(prefix.parent), "-cf", "-", prefix.name],
+        stdout=subprocess.PIPE,
+    )
+    with tarball.open("wb") as out:
+        zstd = subprocess.run(
+            ["zstd", f"-{level}", "-T0", "-q", "-c"], stdin=tar.stdout, stdout=out
+        )
+    tar.stdout.close()
+    if tar.wait() != 0 or zstd.returncode != 0:
+        raise SystemExit(f"error: writing {tarball} failed")
+    parts = size_report(prefix)
+    report = {
+        "name": pin.name,
+        "host": host(),
+        "tarball": tarball.name,
+        "sha256": sha256_of(tarball),
+        "compressed_bytes": tarball.stat().st_size,
+        "zstd_level": level,
+        "installed_bytes": sum(parts.values()),
+        "installed_parts": parts,
+    }
+    (dist / f"{pin.name}-{host()}.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(
+        f"package: {tarball.name}, {report['compressed_bytes'] / 1e6:.0f} MB "
+        f"({report['installed_bytes'] / 1e6:.0f} MB installed)"
+    )
+    return report
+
+
 def configure_flags(configure: list[str], work: Path | None = None) -> list[str]:
     """The -D flags of a configure command, without the install prefix, and with the
     work directory written as <work> so the record doesn't depend on the machine."""
@@ -743,6 +812,8 @@ def main(argv: list[str]) -> int:
             },
             targets=targets,
         )
+    if "package" in args.steps:
+        package(pin, prefix, work / "dist")
     return 0
 
 

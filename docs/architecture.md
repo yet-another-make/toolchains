@@ -215,12 +215,28 @@ building LLVM, GCC 13 building glibc 2.44, and 5 compile jobs:
 | Check | in an unprivileged chroot holding only the toolchain (no libc, no loader, no `/dev`, empty environment): `clang` compiles, `llvm-ar`/`llvm-ranlib` archive, `ld.lld` links a freestanding program that runs, `clang-scan-deps -format=p1689` scans a module, and `clangd` answers `initialize`. With no `HOME`, `clang` still works; a `~user` path fails with an ordinary error. On the host, a hello-world built with `clang++ -fuse-ld=lld` runs |
 
 Of the 333 MB, 311 MB is the five tools, each with its own copy of LLVM linked in.
-#12 measures the download size and reduces the total if necessary before M5 adds
-more tools.
+The total is `du`'s, so MiB of disk space; "CI build" below has exact sizes and the
+download size. #12 reduces the total if necessary before M5 adds more tools.
 
 This build was faster than the first one, but the two can't be compared: the first
-used GCC and was interrupted, and neither ran on an idle machine for timing. #4
-measures the build in CI.
+used GCC and was interrupted, and neither ran on an idle machine for timing. CI's
+timings are in [ci.md](ci.md).
+
+### CI build (measured, #4)
+
+`llvm-23.1.6-1` as built by `.github/workflows/build.yml`, now with the runtimes'
+sources and recipes (#3). Sizes are from the `package` step's JSON report, in bytes
+of files (1 MB = 1,000,000 bytes):
+
+| | |
+|---|---|
+| Download size | **105 MB** (104,741,259 bytes), `.tar.zst` at zstd level 19 |
+| Installed size | **365 MB** (364,672,095 bytes); 372 MB (355 MiB) on disk, by `du` |
+| Tools | 312 MB: `clang-23` 120.3 MB, `lld` 78.3 MB, `clangd` 57.3 MB, `clang-scan-deps` 36.8 MB, `llvm-ar` 19.1 MB |
+| Sources for target triplets | 16.8 MB: `src/runtimes/` 16.3 MB, `src/recipes/` 0.6 MB |
+| glibc's source (`src/glibc/`) | 20.6 MB |
+| Clang's resource headers (`lib/`) | 15.1 MB |
+| Licenses | 0.3 MB |
 
 ### First build (measured, #1)
 
@@ -238,7 +254,7 @@ CMake 4.5.0, Ninja 1.13.2:
 | Peak memory of one process | 5.4 GB, during the resumed run |
 | Check | `clang++ --version` names `llvmorg-23.1.6`'s commit; a hello-world built with `clang++ -fuse-ld=lld` runs (with the host's libstdc++, until the runtimes recipes exist, #3) |
 
-A clean, uninterrupted build's time is measured in CI by #4.
+Clean, uninterrupted build times are in [ci.md](ci.md).
 
 ### Recipes from LLVM's runtimes build (Decided, #3)
 
@@ -265,7 +281,7 @@ the `runtimes` step (`scripts/runtimes.py`):
    * built from the shipped sources, it must succeed, so nothing a compile reads is
      missing from the toolchain
 
-For `x86_64-linux-gnu`: 282 compiles, 11 flag sets, 2,313 source files (22 MB), a
+For `x86_64-linux-gnu`: 282 compiles, 11 flag sets, 2,313 source files (16 MB, 22 MB on disk), a
 377 KB recipe and 6 generated files. The step takes 55 s, with the CMake build and
 both recipe builds. Built from shipped sources, the 22 objects that embed source
 paths through `__FILE__` differ from the reference; built from the reference's own
@@ -305,7 +321,7 @@ so `clang++` finds its resource headers with no extra flags:
 * the supported glibc versions and the default glibc
 * the minimum Linux kernel version
 
-The size of `src/` and `libc/` isn't measured yet.
+`src/` is 37.5 MB ("CI build" above). The size of `libc/` isn't measured yet.
 
 ## Packaging (Proposed)
 

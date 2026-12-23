@@ -158,8 +158,8 @@ class StepsTest(unittest.TestCase):
             bt.parse_args(["--steps", "sysroot,configure"]).steps, ["sysroot", "configure"]
         )
 
-    def test_runtimes_come_after_the_build_and_before_finish(self):
-        self.assertEqual(bt.STEPS[-3:], ("build", "runtimes", "finish"))
+    def test_runtimes_come_after_the_build_and_packaging_last(self):
+        self.assertEqual(bt.STEPS[-4:], ("build", "runtimes", "finish", "package"))
 
 
 class FetchTest(unittest.TestCase):
@@ -254,6 +254,36 @@ class FinishTest(unittest.TestCase):
             self.assertIn("src/glibc/glibc-2.44.tar.xz", notice)
             shipped = prefix / "src" / "glibc" / "glibc-2.44.tar.xz"
             self.assertEqual(shipped.read_bytes(), b"tar")
+
+
+class PackageTest(unittest.TestCase):
+    def test_sizes_per_part(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix = Path(d) / "llvm-23.1.6-1"
+            (prefix / "bin").mkdir(parents=True)
+            (prefix / "bin" / "clang-23").write_bytes(b"x" * 10)
+            (prefix / "bin" / "clang").symlink_to("clang-23")
+            (prefix / "src" / "glibc").mkdir(parents=True)
+            (prefix / "src" / "glibc" / "g.tar.xz").write_bytes(b"x" * 3)
+            (prefix / "yam-toolchain.json").write_text("{}")
+            self.assertEqual(
+                bt.size_report(prefix),
+                {"bin/clang-23": 10, "src/glibc": 3, "yam-toolchain.json": 2},
+            )
+
+    @unittest.skipUnless(bt.shutil.which("zstd") and bt.shutil.which("tar"), "needs tar and zstd")
+    def test_tarball_unpacks_to_the_toolchain_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix = Path(d) / "install" / PIN.name
+            (prefix / "bin").mkdir(parents=True)
+            (prefix / "bin" / "clang-23").write_bytes(b"x")
+            report = bt.package(PIN, prefix, Path(d) / "dist", level=1)
+            tarball = Path(d) / "dist" / report["tarball"]
+            listing = bt.subprocess.run(
+                ["tar", "--zstd", "-tf", str(tarball)], capture_output=True, text=True, check=True
+            ).stdout.split()
+            self.assertIn(f"{PIN.name}/bin/clang-23", listing)
+            self.assertEqual(report["sha256"], bt.sha256_of(tarball))
 
 
 if __name__ == "__main__":

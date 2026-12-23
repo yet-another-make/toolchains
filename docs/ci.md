@@ -2,20 +2,20 @@
 
 How toolchains are built, checked, published and signed.
 
-> **Status:** no pipeline yet. The first milestone builds Linux x86_64 and records
-> what the build costs on a hosted runner.
+> **Status:** `.github/workflows/build.yml` builds Linux x86_64, proves the host's
+> recipe and uploads the tarball as a workflow artifact. Nothing is published yet.
 
 ## Runners
 
-yam's docs settled on "probably hosted runners suffice", pending a measurement.
-The limits that matter:
+**A standard hosted runner is enough for Linux x86_64** (measured below, #4). The
+limits that matter:
 
 * A job on a GitHub-hosted runner stops after **6 hours**.
 * Standard hosted runners have limited cores, memory and disk. A single-stage
   Clang + LLD + clangd build has to fit in them, including the source checkout and
   the build tree.
 
-If a single-stage build doesn't fit, the fallbacks are, in order:
+If another host's single-stage build doesn't fit, the fallbacks are, in order:
 1. Fewer components per job.
 2. `ccache` restored between runs.
 3. Larger or self-hosted runners.
@@ -24,7 +24,35 @@ If a single-stage build doesn't fit, the fallbacks are, in order:
 
 | Host | Runner | Components | Wall time | Peak disk | Command |
 |---|---|---|---|---|---|
-| Linux x86_64 | not measured | | | | |
+| Linux x86_64 | `ubuntu-24.04`, 4 CPUs, 15 GiB | [M1's](roadmap.md) tools, glibc, the host's recipe, packaging | 42 min 5 s | 6.4 GiB | below |
+| Linux x86_64 | the same | the same | 48 min 46 s | not logged | below |
+
+The command, under `/usr/bin/time -v`:
+`python3 scripts/build_toolchain.py --cc clang --cxx clang++ --gcc gcc-13 --linker lld --objcopy llvm-objcopy`,
+with LLVM's 23.1.6 release binaries as the host compiler. The runs are
+[51404948653](https://github.com/yet-another-make/toolchains/actions/runs/51404948653)
+(2026-12-23) and
+[46288181294](https://github.com/yet-another-make/toolchains/actions/runs/46288181294)
+(2026-11-29). Neither used a cache.
+
+| Phase | 2026-12-23 | 2026-11-29 |
+|---|---|---|
+| Downloads and the glibc sysroot | 4 min 45 s | 4 min 53 s |
+| LLVM | 34 min 34 s | 40 min 56 s |
+| Recipe, its checks and packaging | 2 min 47 s | 2 min 56 s |
+| CPU time (user + system) | 9,413 s | 11,068 s |
+| Peak memory of one process | 1.8 GiB | 1.8 GiB |
+
+Peak disk is how much the workspace's disk use grew during the build, sampled every
+15 s (6,534 MiB). It includes the downloaded sources and the build trees, but not the
+host LLVM. The runner had 85 GB free.
+
+### Two builds compared
+
+The two runs' toolchains have the same content: every tool, header and source file is
+byte-identical. The tarballs' checksums still differ, for two reasons:
+`yam-toolchain.json` records how long the recipe took to build, and the tarball keeps
+the files' modification times.
 
 ## Pipeline (Proposed)
 

@@ -84,7 +84,7 @@ A toolchain ships, for each triplet it can build:
   `__config_site`, `module.modulemap`, `libcxx.imp`, `libc++.modules.json`,
   `std.cppm` and `std.compat.cppm`
 * `src/runtimes/`: the runtime source files the recipe reads, under their
-  `llvm-project` paths, and nothing else (2,313 files, 22 MB, for
+  `llvm-project` paths, and nothing else (2,313 files, 16 MB, or 22 MB on disk, for
   `x86_64-linux-gnu`)
 
 ### Format (version 1)
@@ -187,13 +187,16 @@ the shipped sources) and, for `std.pcm`, `clang++ -std=c++23 --precompile std.cp
 WSL2 Ubuntu 24.04, 12 CPUs, with the static `llvm-23.1.6-1` and every compile in
 parallel. One run each, on a machine that wasn't idle, so treat them as rough.
 
-| Step | yam's figure | Measured here |
-|---|---|---|
-| `std.pcm` from `std.cppm`, one standard | ~2 s | 1.7 s (C++23) |
-| `libc++.a` + `libc++abi.a` + `libunwind.a`, one triplet | ~20–30 s | 14.2 s from the recipe (11.9 s with CMake) |
-| compiler-rt, one triplet | none | 0.9 s from the recipe, builtins, crt and profile only (0.6 s with CMake) |
-| musl, one triplet | none | not measured |
-| glibc stubs, one version | none | not measured |
+The last column is from CI's hosted runner (`ubuntu-24.04`, 4 CPUs), by the same step
+in the two runs [ci.md](ci.md) lists.
+
+| Step | yam's figure | Measured here | On a hosted runner |
+|---|---|---|---|
+| `std.pcm` from `std.cppm`, one standard | ~2 s | 1.7 s (C++23) | not measured |
+| `libc++.a` + `libc++abi.a` + `libunwind.a`, one triplet | ~20–30 s | 14.2 s from the recipe (11.9 s with CMake) | 21.5 s and 23.1 s from the recipe (24.0 s and 26.6 s with CMake) |
+| compiler-rt, one triplet | none | 0.9 s from the recipe, builtins, crt and profile only (0.6 s with CMake) | 1.4 s from the recipe in both runs (1.5 s with CMake) |
+| musl, one triplet | none | not measured | not measured |
+| glibc stubs, one version | none | not measured | not measured |
 
 ## Implication
 

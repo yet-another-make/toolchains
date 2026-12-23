@@ -45,7 +45,9 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    (builtins, crt, profile), libc++, libc++abi and libunwind is exported from LLVM's
    runtimes build, proven against it, and shipped with the runtime sources in `src/`.
    Each installed triplet gets its own Clang resource directory for compiler-rt.
-4. **#4 CI build on a hosted runner, and its measured cost.**
+4. **#4 CI build on a hosted runner, and its measured cost.** Done: about 45 minutes
+   and 6.4 GiB of disk on a standard runner, so none of the fallbacks is needed
+   ([ci.md](ci.md)).
    * A workflow builds the toolchain for Linux x86_64, then builds the host's
      runtimes from the recipe and checks them against CMake's build.
    * Upload the toolchain tarball as a workflow artifact.
