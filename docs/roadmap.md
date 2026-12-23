@@ -54,7 +54,8 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    * Record the wall time and peak disk in [ci.md](ci.md), and the runtime build
      time in [targets.md](targets.md)'s "Measured build costs".
    * If the build doesn't fit in 6 hours, apply the fallbacks listed in ci.md.
-5. **#5 Smoke test.** With the toolchain and the host's runtimes:
+5. **#5 Smoke test.** Done: `scripts/smoke_test.py`, run by CI on the packaged tarball
+   ([ci.md](ci.md)). With the toolchain and the host's runtimes:
    * an `import std` program builds and runs
    * the triplet's `libc++.modules.json` resolves
    * a static library builds with the toolchain's `llvm-ar`
