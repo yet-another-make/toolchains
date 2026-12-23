@@ -93,6 +93,7 @@ jobs:
       - name: Report
         if: always()
         run: |
+          # Printed as well: the API serves a run's log, but not its summary.
           {
             echo "## Build"
             echo '```'
@@ -107,7 +108,7 @@ jobs:
             echo '```json'
             cat work/dist/*.json 2>/dev/null || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
