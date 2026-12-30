@@ -3,8 +3,8 @@
 How toolchains are built, checked, published and signed.
 
 > **Status:** `.github/workflows/build.yml` builds Linux x86_64, proves the host's
-> recipe, uploads the tarball as a workflow artifact and smoke-tests it. Nothing is
-> published yet.
+> recipe, uploads the tarball as a workflow artifact, smoke-tests it and runs yam's
+> tests with it. Nothing is published yet.
 
 ## Runners
 
@@ -66,8 +66,7 @@ the files' modification times.
    ([targets.md](targets.md)).
 3. **Test**, with the toolchain and the host's runtimes built from its recipe:
    * the smoke test (below, done in #5)
-   * yam's benchmark smoke project and porting test build, with `YAM_CXX` set to the
-     toolchain
+   * yam's own test suite (below, done in #6)
 4. **Publish**, on a tag only: push each host's toolchain tarball with `oras`, then
    assemble the image index `ghcr.io/yet-another-make/toolchains:<toolchain>`. A tag
    that already exists in the registry fails the job: tags are immutable. Nothing is
@@ -91,6 +90,23 @@ inside, and checks that:
 The toolchain's tools run with nothing on `PATH`, so they can't fall back to the
 host's compiler or linker. In CI it's its own job, on a fresh runner that never had the
 host LLVM. The host still provides the C library and its headers, until M2.
+
+### yam's tests (#6)
+
+`python3 scripts/validate_yam.py <tarball> --yam <checkout>` runs yam's whole test
+suite with the toolchain, including its benchmark projects, built by yam and by CMake,
+and the tinyxml2 port. `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` point at the toolchain, and
+`CI` is set, so yam's tests fail instead of skipping when the toolchain can't be used.
+
+yam doesn't read installed target triplets yet (yam#30, yam#31, yam#32). Until then the
+script writes the recipe's `use` flags to `clang++.cfg` next to `clang++`, a config file
+Clang reads by itself. So the tests cover the flags yam will pass later, with no change
+to yam. The config file is only in the test's copy, never in the published toolchain.
+
+* **yam is pinned** to a commit (`YAM_COMMIT` in the workflow). Move it when yam
+  changes something the toolchain has to support.
+* **Expected warnings:** Clang says `-stdlib=libc++` is unused. yam always passes it, and
+  the recipe's `-nostdinc++` makes it redundant. yam can drop it for installed triplets.
 
 ## Signing and provenance (Proposed)
 
