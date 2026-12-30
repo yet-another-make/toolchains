@@ -147,6 +147,8 @@ so the toolchain is built with them in mind:
 
 * A prebuilt download as an option of `yam target install`, if install time turns
   out to matter.
-* Two-stage PGO + LTO build, opt-in, once single-stage is measured.
+* **#17 Make the tools faster: PGO, ThinLTO and mimalloc.** After #7 has published the
+  first toolchain, not before. Each is measured alone, then together, on the static
+  glibc build.
 * Tier 2: Linux riscv64, cross-compiled and tested under QEMU.
 * glibc headers guarded by version, so too-new calls fail at compile time.

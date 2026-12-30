@@ -96,8 +96,7 @@ time. Bundling one is a real cost; building without it limits LLDB.
 The toolchain is built once with the build host's own compiler, with no PGO and no
 LTO bootstrap. This gives a correct, usable Clang. A two-stage PGO + LTO build makes
 the shipped `clang` faster, but it multiplies the build's time and memory. It may
-come later as an opt-in, once single-stage builds run in CI and both can be
-measured. The yam docs estimate the gain at 10–20% of compile time and the cost at
+come later as an opt-in (#17), after the first toolchain is published. The yam docs estimate the gain at 10–20% of compile time and the cost at
 two to three times the build. Neither figure has been measured here.
 
 ### Building it: `scripts/build_toolchain.py` (Decided, #1)
@@ -344,9 +343,16 @@ Why this over the alternatives:
 |---|---|---|
 | **Static, with glibc (chosen)** | any Linux, kernel 3.2+ | glibc's source ships with the toolchain (LGPL 2.1, below); NSS and `dlopen` don't work in a static binary, and LLVM needs neither (below) |
 | Dynamic, built in a glibc 2.28 container (like `manylinux_2_28`) | glibc 2.28 and newer only | a container to build in; yam would have to check the host's glibc before installing, or the tools fail with a loader error |
-| Static, with musl | any Linux | musl's `malloc` and `memcpy` are slow for Clang's workload, and LLVM has no way to link mimalloc in on Linux; the cost wasn't measured |
+| Static, with musl | any Linux | a C++ library has to be built for musl first; no speed gain (below). It would drop glibc's source and the LGPL terms |
 | glibc shipped as shared libraries | any Linux | the loader's path is absolute, so `yam toolchain install` would have to rewrite every tool's ELF header |
 
+* **musl isn't too slow, but it isn't faster either.** Relinking `clang-23` with
+  mimalloc and musl's string functions put it within a few percent of glibc with
+  mimalloc on debug builds and on `std.pcm`; at `-O2` the results were too noisy to
+  separate. mimalloc works with either, by coming first on the link line. What musl
+  would save is size: glibc's source is 20.6 MB of already compressed data, about 20%
+  of the 105 MB download. Weigh that in #12. The figures and method are in #17; a full
+  musl build hasn't been measured.
 * **glibc is the newest release when the toolchain is built**, pinned in
   `toolchain.toml` by checksum. Its signature was checked against the GNU keyring.
   A newer glibc doesn't narrow where the tools run: its minimum kernel (3.2 for
