@@ -3,7 +3,8 @@
 How toolchains are built, checked, published and signed.
 
 > **Status:** `.github/workflows/build.yml` builds Linux x86_64, proves the host's
-> recipe and uploads the tarball as a workflow artifact. Nothing is published yet.
+> recipe, uploads the tarball as a workflow artifact and smoke-tests it. Nothing is
+> published yet.
 
 ## Runners
 
@@ -64,9 +65,7 @@ the files' modification times.
    runtimes from the recipe, and compare with CMake's own build
    ([targets.md](targets.md)).
 3. **Test**, with the toolchain and the host's runtimes built from its recipe:
-   * an `import std` program builds and runs
-   * a static library builds with the toolchain's `llvm-ar`
-   * `clangd` answers a request
+   * the smoke test (below, done in #5)
    * yam's benchmark smoke project and porting test build, with `YAM_CXX` set to the
      toolchain
 4. **Publish**, on a tag only: push each host's toolchain tarball with `oras`, then
@@ -76,6 +75,22 @@ the files' modification times.
 
 The workflow publishes with its own `GITHUB_TOKEN` (`packages: write`). It needs no
 personal token.
+
+### Smoke test (#5)
+
+`python3 scripts/smoke_test.py <tarball>` starts from the tarball that would be
+published. It unpacks it, builds the host's runtimes from the recipe and sources
+inside, and checks that:
+* `libc++.modules.json` resolves: the `std` and `std.compat` files it names exist
+* an `import std` program builds and runs, with containers, formatting, a thread and
+  an exception. It needs no libstdc++ or libgcc at run time
+* a static library builds with the toolchain's `llvm-ar`, and a program links it
+* `clangd` starts, finds no errors in a valid file that includes `<vector>`, and
+  answers a hover request
+
+The toolchain's tools run with nothing on `PATH`, so they can't fall back to the
+host's compiler or linker. In CI it's its own job, on a fresh runner that never had the
+host LLVM. The host still provides the C library and its headers, until M2.
 
 ## Signing and provenance (Proposed)
 
