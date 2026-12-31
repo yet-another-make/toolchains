@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -22,6 +23,7 @@ PIN = bt.Pin(
     version="23.1.6",
     tag="llvmorg-23.1.6",
     commit="0" * 40,
+    commit_date=datetime(2026, 11, 16, tzinfo=timezone.utc),
     llvm=bt.Download("https://example.invalid/llvm-project-23.1.6.src.tar.xz", "a" * 64),
     glibc_version="2.44",
     glibc=bt.Download("https://example.invalid/glibc-2.44.tar.xz", "b" * 64),
@@ -35,6 +37,7 @@ build = 1
 version = "23.1.6"
 tag = "{tag}"
 commit = "x"
+commit_date = 2026-11-16T12:46:15Z
 url = "u/llvm-project-23.1.6.src.tar.xz"
 sha256 = "s"
 [glibc]
@@ -145,6 +148,7 @@ class CmakeArgsTest(unittest.TestCase):
         flags = bt.configure_flags(self.args(), Path("/w"))
         self.assertTrue(all(f.startswith("-D") for f in flags))
         self.assertFalse(any("CMAKE_INSTALL_PREFIX" in f for f in flags))
+        self.assertFalse(any("PARALLEL" in f for f in flags))
         self.assertIn("-DCMAKE_C_FLAGS=--sysroot=<work>/sysroot --gcc-install-dir=/gcc/13", flags)
 
 
@@ -256,6 +260,13 @@ class FinishTest(unittest.TestCase):
             self.assertEqual(shipped.read_bytes(), b"tar")
 
 
+    def test_metadata_leaves_out_build_times(self):
+        summary = {"triplet": "x86_64-linux-gnu", "compiles": 282, "seconds": {"recipe": 1.4}}
+        self.assertEqual(
+            bt.recorded_target(summary), {"triplet": "x86_64-linux-gnu", "compiles": 282}
+        )
+
+
 class PackageTest(unittest.TestCase):
     def test_sizes_per_part(self):
         with tempfile.TemporaryDirectory() as d:
@@ -284,6 +295,24 @@ class PackageTest(unittest.TestCase):
             ).stdout.split()
             self.assertIn(f"{PIN.name}/bin/clang-23", listing)
             self.assertEqual(report["sha256"], bt.sha256_of(tarball))
+
+    @unittest.skipUnless(bt.shutil.which("zstd") and bt.shutil.which("tar"), "needs tar and zstd")
+    def test_the_same_files_give_the_same_tarball(self):
+        with tempfile.TemporaryDirectory() as d:
+            digests = []
+            # Two installs that differ in the order files were made, their dates and
+            # the umask, but not in their contents.
+            for i, names in enumerate((("a", "b"), ("b", "a"))):
+                prefix = Path(d) / str(i) / PIN.name
+                (prefix / "bin").mkdir(parents=True)
+                for name in names:
+                    path = prefix / "bin" / name
+                    path.write_text(name)
+                    path.chmod(0o755 if i else 0o775)
+                    os.utime(path, (1_000_000 * (i + 1),) * 2)
+                (prefix / "bin").chmod(0o755 if i else 0o775)
+                digests.append(bt.package(PIN, prefix, Path(d) / f"dist{i}", level=1)["sha256"])
+            self.assertEqual(digests[0], digests[1])
 
 
 if __name__ == "__main__":
