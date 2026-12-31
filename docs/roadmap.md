@@ -60,7 +60,8 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    * the triplet's `libc++.modules.json` resolves
    * a static library builds with the toolchain's `llvm-ar`
    * `clangd` starts and answers a request
-6. **#6 Validate against yam.** With `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` set to the
+6. **#6 Validate against yam.** Done: `scripts/validate_yam.py`, run by CI
+   ([ci.md](ci.md)). With `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` set to the
    toolchain, and the host's runtimes passed with flags, yam's own tests pass in CI,
    including its benchmark smoke project and the tinyxml2 porting test.
 7. **#7 Publish to GHCR.**
