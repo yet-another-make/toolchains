@@ -8,9 +8,9 @@ expects to find it, and publishes it as an OCI artifact to GHCR. `yam` never lin
 LLVM itself. It runs the tools from a toolchain this repo published, pinned to an
 exact version.
 
-> **Status:** nothing is published yet. The first milestone is a Linux x86_64
-> toolchain, `ghcr.io/yet-another-make/toolchains:llvm-23.1.6-1`; see
-> [docs/roadmap.md](docs/roadmap.md).
+> **Status:** the first toolchain is published, for Linux x86_64:
+> `ghcr.io/yet-another-make/toolchains:llvm-23.1.6-1`. `yam` can't install it yet
+> (yam#30). What comes next is in [docs/roadmap.md](docs/roadmap.md).
 
 ## What a toolchain contains
 

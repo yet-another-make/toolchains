@@ -4,8 +4,8 @@ How toolchains are built, checked, published and signed.
 
 > **Status:** `.github/workflows/build.yml` builds Linux x86_64, proves the host's
 > recipe, uploads the tarball as a workflow artifact, smoke-tests it, runs yam's tests
-> with it and rehearses publishing it. On a toolchain's tag it publishes it instead. No
-> tag has been pushed yet.
+> with it and rehearses publishing it. On a toolchain's tag it publishes it instead. The
+> first, `llvm-23.1.6-1`, was published on 2026-12-31.
 
 ## Runners
 
@@ -28,14 +28,19 @@ If another host's single-stage build doesn't fit, the fallbacks are, in order:
 |---|---|---|---|---|---|
 | Linux x86_64 | `ubuntu-24.04`, 4 CPUs, 15 GiB | [M1's](roadmap.md) tools, glibc, the host's recipe, packaging | 42 min 5 s | 6.4 GiB | below |
 | Linux x86_64 | the same | the same | 48 min 46 s | not logged | below |
+| Linux x86_64 | the same | the same | 35 min 56 s | 6.4 GiB | below |
+| Linux x86_64 | the same | the same, for `llvm-23.1.6-1`'s release | 33 min 21 s | 6.4 GiB | below |
 
 The command, under `/usr/bin/time -v`:
 `python3 scripts/build_toolchain.py --cc clang --cxx clang++ --gcc gcc-13 --linker lld --objcopy llvm-objcopy`,
-with LLVM's 23.1.6 release binaries as the host compiler. The runs are
+with LLVM's 23.1.6 release binaries as the host compiler. The runs, in order, are
 [51404948653](https://github.com/yet-another-make/toolchains/actions/runs/51404948653)
-(2026-12-23) and
+(2026-12-23),
 [46288181294](https://github.com/yet-another-make/toolchains/actions/runs/46288181294)
-(2026-11-29). Neither used a cache.
+(2026-11-29),
+[53007999135](https://github.com/yet-another-make/toolchains/actions/runs/53007999135) and
+[53015880202](https://github.com/yet-another-make/toolchains/actions/runs/53015880202)
+(both 2026-12-31). None used a cache. The first two in detail:
 
 | Phase | 2026-12-23 | 2026-11-29 |
 |---|---|---|
@@ -57,7 +62,8 @@ recorded how long the recipe took to build, and the tarball kept the files' modi
 times. Packaging now leaves both out, and the numbers of parallel jobs, which depend on
 the machine (#7). Repackaged that way, both runs' toolchains give the same tarball:
 `f490d600ff389ab29110b79e758b6e6ec0416d4569ccd4be72a780c6374cd8d3`, 104,741,801 bytes,
-compressed with 12 threads and with 2.
+compressed with 12 threads and with 2. Two later builds, including the published
+`llvm-23.1.6-1`, gave that same checksum.
 
 This holds while the runner image does: Ubuntu's kernel headers aren't pinned, and their
 version is recorded in `yam-toolchain.json`.
@@ -148,9 +154,9 @@ fails.
 
 1. Merge the change to `toolchain.toml` to `main`.
 2. With the maintainer's approval, push the tag, named exactly like the toolchain.
-3. **The first time only:** GitHub creates the package as private. Make it public in the
-   package's settings, or `yam` can't download it without a login. This can't be undone.
-4. Check its provenance:
+3. Check that the package is public. If it isn't, `yam` can't download it without a
+   login; making it public can't be undone.
+4. Download it without a login, run the smoke test on it, and check its provenance:
 
    ```bash
    gh attestation verify oci://ghcr.io/yet-another-make/toolchains:<toolchain> --owner yet-another-make
