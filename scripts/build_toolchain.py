@@ -38,6 +38,7 @@ import tarfile
 import tomllib
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import runtimes
@@ -131,6 +132,7 @@ class Pin:
     version: str
     tag: str
     commit: str
+    commit_date: datetime
     llvm: Download
     glibc_version: str
     glibc: Download
@@ -159,6 +161,7 @@ def load_pin(path: Path = PIN_FILE) -> Pin:
         version=llvm["version"],
         tag=llvm["tag"],
         commit=llvm["commit"],
+        commit_date=llvm["commit_date"],
         llvm=Download(llvm["url"], llvm["sha256"].lower()),
         glibc_version=glibc["version"],
         glibc=Download(glibc["url"], glibc["sha256"].lower()),
@@ -167,6 +170,8 @@ def load_pin(path: Path = PIN_FILE) -> Pin:
         raise ValueError(f"{path}: build must be 1 or more, not {pin.build}")
     if pin.tag != f"llvmorg-{pin.version}":
         raise ValueError(f"{path}: tag {pin.tag} doesn't match version {pin.version}")
+    if not isinstance(pin.commit_date, datetime) or pin.commit_date.tzinfo is None:
+        raise ValueError(f"{path}: commit_date must be a date and time with a UTC offset")
     if pin.glibc.tarball != f"{pin.glibc_dir_name}.tar.xz":
         raise ValueError(f"{path}: glibc url doesn't match version {pin.glibc_version}")
     return pin
@@ -463,7 +468,7 @@ def build_runtimes(
        exactly once debug info (which holds build paths) is stripped
     2. built from the shipped sources, it must succeed, so nothing it reads is
        missing from the toolchain
-    Returns the summary recorded in yam-toolchain.json."""
+    Returns the summary; yam-toolchain.json records it without the times."""
     triplet, clang_triple = HOST_TRIPLETS[host()]
     rwork = work / "runtimes" / triplet
     resource_headers = prefix / "lib" / "clang" / pin.version.split(".")[0] / "include"
@@ -519,6 +524,12 @@ def build_runtimes(
     (rwork / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"runtimes: {triplet} recipe matches LLVM's build; {count} source files shipped")
     return summary
+
+
+def recorded_target(summary: dict) -> dict:
+    """What yam-toolchain.json records of a runtimes summary: all but the build times,
+    which differ from one build to the next."""
+    return {k: v for k, v in summary.items() if k != "seconds"}
 
 
 def finish(
@@ -595,14 +606,19 @@ def size_report(prefix: Path) -> dict[str, int]:
 
 def package(pin: Pin, prefix: Path, dist: Path, *, level: int = ZSTD_LEVEL) -> dict:
     """Write <dist>/<toolchain>-<host>.tar.zst, unpacking to <toolchain>/, and a
-    JSON report of the installed and compressed sizes next to it."""
+    JSON report of the installed and compressed sizes next to it.
+
+    The tarball depends only on the files' names, contents and executable bits: their
+    dates, owners and other permissions are set here, and zstd's output is the same for
+    any number of threads. So two builds with the same files have the same checksum."""
     for tool in ("tar", "zstd"):
         if shutil.which(tool) is None:
             raise SystemExit(f"error: packaging needs `{tool}` on PATH")
     dist.mkdir(parents=True, exist_ok=True)
     tarball = dist / f"{pin.name}-{host()}.tar.zst"
     tar = subprocess.Popen(
-        ["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner",
+        ["tar", "--format=gnu", "--sort=name", "--owner=0", "--group=0", "--numeric-owner",
+         f"--mtime=@{int(pin.commit_date.timestamp())}", "--mode=u=rwX,go=rX",
          "-C", str(prefix.parent), "-cf", "-", prefix.name],
         stdout=subprocess.PIPE,
     )
@@ -633,12 +649,14 @@ def package(pin: Pin, prefix: Path, dist: Path, *, level: int = ZSTD_LEVEL) -> d
 
 
 def configure_flags(configure: list[str], work: Path | None = None) -> list[str]:
-    """The -D flags of a configure command, without the install prefix, and with the
-    work directory written as <work> so the record doesn't depend on the machine."""
+    """The -D flags of a configure command, without the install prefix or the numbers of
+    parallel jobs, and with the work directory written as <work>, so the record doesn't
+    depend on the machine."""
+    machine = ("-DCMAKE_INSTALL_PREFIX=", "-DLLVM_PARALLEL_")
     flags = [
         arg
         for arg in configure
-        if arg.startswith("-D") and not arg.startswith("-DCMAKE_INSTALL_PREFIX=")
+        if arg.startswith("-D") and not arg.startswith(machine)
     ]
     if work is not None:
         flags = [f.replace(str(work), "<work>") for f in flags]
@@ -796,7 +814,7 @@ def main(argv: list[str]) -> int:
     if "finish" in args.steps:
         triplet, _ = HOST_TRIPLETS[host()]
         summary = work / "runtimes" / triplet / "summary.json"
-        targets = [json.loads(summary.read_text())] if summary.exists() else []
+        targets = [recorded_target(json.loads(summary.read_text()))] if summary.exists() else []
         finish(
             pin,
             source,

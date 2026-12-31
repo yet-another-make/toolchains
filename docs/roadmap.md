@@ -64,7 +64,8 @@ its host recipe is proven, and yam's tests pass with it through `YAM_CXX`.
    ([ci.md](ci.md)). With `YAM_CXX` and `YAM_CLANG_SCAN_DEPS` set to the
    toolchain, and the host's runtimes passed with flags, yam's own tests pass in CI,
    including its benchmark smoke project and the tinyxml2 porting test.
-7. **#7 Publish to GHCR.**
+7. **#7 Publish to GHCR.** The workflow is done (`scripts/publish.py`,
+   [ci.md](ci.md)) and rehearsed on every build; nothing is published yet.
    * On an `llvm-<version>-<build>` tag, push the toolchain with `oras` as the Linux x86_64
      manifest of `toolchains:<toolchain>`.
    * Fail if the tag already exists.

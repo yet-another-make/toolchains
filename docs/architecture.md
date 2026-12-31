@@ -322,12 +322,15 @@ so `clang++` finds its resource headers with no extra flags:
 
 `src/` is 37.5 MB ("CI build" above). The size of `libc/` isn't measured yet.
 
-## Packaging (Proposed)
+## Packaging (Decided, #7)
 
 * One tarball per host (`.tar.zst`), pushed with `oras` as one manifest of the image
   index `ghcr.io/yet-another-make/toolchains:<toolchain>`, with the platform set to
-  the host's OS and architecture.
-* Signing and provenance: see [ci.md](ci.md).
+  the host's OS and architecture. [ci.md](ci.md), "Published format", has the details.
+* The same files always give the same tarball: every file gets the LLVM commit's date
+  (`commit_date` in `toolchain.toml`), no owner and normalized permissions, and
+  `yam-toolchain.json` records nothing that varies between builds.
+* Provenance: see [ci.md](ci.md).
 
 ## Host portability (Decided, #2)
 
